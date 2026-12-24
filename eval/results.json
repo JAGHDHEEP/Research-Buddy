@@ -1,0 +1,70 @@
+{
+ "split": "test",
+ "questions": 1273,
+ "papers": 416,
+ "gain": {
+  "mean": 0.099,
+  "ci": [
+   0.073,
+   0.124
+  ]
+ },
+ "scores": {
+  "Random passages": {
+   "mean": 0.271,
+   "ci": [
+    0.249,
+    0.291
+   ]
+  },
+  "Prototype's method: 800-character chunks, embeddings only": {
+   "mean": 0.625,
+   "ci": [
+    0.601,
+    0.65
+   ]
+  },
+  "Keywords only (BM25)": {
+   "mean": 0.689,
+   "ci": [
+    0.666,
+    0.712
+   ]
+  },
+  "Keywords + embeddings, equal weight": {
+   "mean": 0.729,
+   "ci": [
+    0.707,
+    0.751
+   ]
+  },
+  "Research Buddy: trained ranker": {
+   "mean": 0.775,
+   "ci": [
+    0.755,
+    0.796
+   ]
+  },
+  "Prototype's method with a transformer (bge-small)": {
+   "mean": 0.676,
+   "ci": [
+    0.653,
+    0.7
+   ]
+  },
+  "top3_meaning": {
+   "mean": 0.363,
+   "ci": [
+    0.337,
+    0.389
+   ]
+  },
+  "top3_ours": {
+   "mean": 0.441,
+   "ci": [
+    0.414,
+    0.468
+   ]
+  }
+ }
+}
