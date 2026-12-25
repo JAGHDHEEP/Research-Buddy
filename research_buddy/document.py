@@ -352,11 +352,10 @@ def _mend_split_words(raw: str, words: set[str]) -> str:
 
     def mend(match: re.Match[str]) -> str:
         before, mark, after = match.groups()
+        in_compound = "-" in before or raw[match.end() : match.end() + 1] == "-"
         hyphenated = f"{before}-{after}".lower()
         joined = f"{before.rsplit('-', 1)[-1]}{after}".lower()
-        keep = after[0].isupper() or (
-            joined not in words and (hyphenated in words or "-" in before)
-        )
+        keep = after[0].isupper() or (joined not in words and (hyphenated in words or in_compound))
         return before + ("-" if keep else GONE) + GONE * (len(mark) - 1) + after
 
     return SPLIT_WORD.sub(mend, raw)

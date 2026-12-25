@@ -225,3 +225,10 @@ def test_a_number_on_the_next_page_is_near_the_quote(embedder):
     hits = index.search("How long did the whales sing?")
     claim = check_claim("They sang for 21 minutes.", 1, "the whales sang for", hits, index.papers)
     assert claim.problem == ""
+
+
+def test_a_shortened_quote_whose_first_words_come_twice():
+    text = f"The model is old. {'It goes on and on. ' * 20}The model of this paper has two layers."
+    start, end = find_words("The model ... has two layers", text)
+    assert text[start:end] == "The model of this paper has two layers"
+    assert find_words("The model is old ... has two layers", text) is None  # too far apart

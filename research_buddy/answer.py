@@ -224,27 +224,35 @@ def find_words(quote: str, text: str) -> tuple[int, int] | None:
 
     A model may shorten a quote with "...". Then every part has to be there, in order.
     """
-    spans: list[tuple[int, int]] = []
+    found: list[tuple[int, int]] | None = None  # every place that fits the parts so far
     for part in ELLIPSIS.split(quote):
         if not _comparable(part)[0]:
             continue
-        span = _find_exact(part, text, after=spans[-1][1] if spans else 0)
-        if not span or (spans and span[0] - spans[-1][1] > MAX_GAP_CHARS):
+        places = _find_all(part, text)
+        if found is None:
+            found = places
+        else:  # the first words can be on the page twice, so look back from each place
+            found = [
+                (max(starts), end)
+                for at, end in places
+                if (starts := [a for a, b in found if 0 <= at - b <= MAX_GAP_CHARS])
+            ]
+        if not found:
             return None
-        spans.append(span)
-    return (spans[0][0], spans[-1][1]) if spans else None
+    return found[0] if found else None
 
 
-def _find_exact(quote: str, text: str, after: int) -> tuple[int, int] | None:
+def _find_all(quote: str, text: str) -> list[tuple[int, int]]:
     needle, _ = _comparable(quote)
     letters, offsets = _comparable(text)
+    places = []
     at = letters.find(needle)
     while at >= 0:
         first, last = offsets[at], offsets[at + len(needle) - 1]
-        if first >= after and _is_edge(text, first) and _is_edge(text, last + 1):
-            return first, last + 1
+        if _is_edge(text, first) and _is_edge(text, last + 1):
+            places.append((first, last + 1))
         at = letters.find(needle, at + 1)
-    return None
+    return places
 
 
 def _is_edge(text: str, at: int) -> bool:

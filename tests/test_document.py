@@ -293,3 +293,9 @@ def test_a_word_file_with_a_damaged_directory(monkeypatch):
         archive.writestr("word/document.xml", "<w/>")
     with pytest.raises(UnreadableFile, match="damaged"):
         load("a.docx", data.getvalue())
+
+
+def test_a_compound_keeps_its_hyphen_at_a_line_break():
+    """A third of the papers had words like "stateof-the-art", which no search could find."""
+    text = text_of("a state-\r\nof-the-art model, trained end-\r\nto-end by transla-\r\ntion")
+    assert text == "a state-of-the-art model, trained end-to-end by translation"

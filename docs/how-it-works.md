@@ -105,7 +105,11 @@ A claim that fails is still shown, marked "Not verified" with the reason.
 **What this cannot catch:** a real quote that does not support the claim. In one test, a small model
 quoted a sentence about a 24.3% better AUC (a measure of accuracy) and wrote that "accuracy and
 interpretability" got better. The quote was real, so the check passed. That is why the app shows the
-sentence next to the claim.
+page next to the claim.
+
+**What it is strict about:** a small copying mistake in a quote also fails. In the same test, the model
+wrote "state-of-the-theart", and the claim was marked "Not verified". That is on purpose. If small
+differences were allowed, a changed "not" could slip through.
 
 ## 6. The hosted version
 

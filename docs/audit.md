@@ -15,6 +15,7 @@ These are the problems that mattered, and all of them are fixed.
 | Formula letters vanished | "for every ≥ 2" instead of "for every T ≥ 2", in 20 of 198 papers |
 | Accents stood beside their letter | "M¨uller" was not found by "Müller", in 98 of 198 papers |
 | The page number stuck to the last word of a page | In 17 of 198 papers |
+| A hyphen vanished when a line ended inside a longer compound | "stateof-the-art", in 58 of 179 papers |
 | Footnotes cut sentences in half when they continued in the next column | Quotes with half a footnote in the middle |
 | Sentences that run onto the next page were shown cut off | 213 page breaks in 36 papers |
 | An "Abstract" label could last for 30 pages | Wrong section under a quote |
@@ -25,6 +26,7 @@ These are the problems that mattered, and all of them are fixed.
 | --- | --- |
 | The quote check ignored the decimal point | 15 passed for 1.5 |
 | The quote check stopped at the end of a page | A real quote was marked "Not verified" |
+| A shortened quote ("The model ... has two layers") failed if its first words also came earlier | The same, found with random text |
 | "What are the limitations?" found the limits of hardware and of other papers | Seen in papers from other fields |
 | "What does this paper propose?" failed when the abstract had no heading | The same |
 | Rows of tables used up room in the results | Small loss on real PDFs |

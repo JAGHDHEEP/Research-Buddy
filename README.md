@@ -68,7 +68,7 @@ one the evidence was marked in, and because tables or footnotes still interrupt 
 The first version used OpenAI's `ada-002` embeddings, which need a paid key, so `bge-small` stands
 in for them. It scores a little higher than `ada-002` on the public
 [MTEB retrieval benchmark](https://huggingface.co/BAAI/bge-small-en-v1.5#evaluation). The test part
-was run three times, once after each round of work, and nothing was tuned on it.
+was only run when a round of work was finished, and nothing was tuned on it.
 [How the testing works](docs/testing.md).
 
 ## How it works
@@ -109,7 +109,7 @@ The first version was a Streamlit form around LangChain and OpenAI.
 | Sources | Always lists all five retrieved chunks | The exact sentences, highlighted on the page |
 | Checking the AI | None | Every quote and number is looked up in the paper |
 | Dependencies | 98 pinned packages that no longer install on current Python | 4 packages, tested on Python 3.11 and 3.14 |
-| Tests | None | 143 tests, 190 rounds of random input, and the hosted page in three browsers, on every change |
+| Tests | None | 145 tests, 190 rounds of random input, and the hosted page in three browsers, on every change |
 | Papers at once | One | Several |
 
 I removed the "email me the answer" box. Anyone could use it to send email to any address from the
@@ -144,8 +144,8 @@ clean text.
   them, so read the highlighted sentence.
 - The scores are for papers about language technology. Papers from other fields load and give
   sensible answers to general questions, but that was judged by reading, not measured.
-- AI answers were tried with one small real model on a few questions. How good the answers of the
-  large models are has not been measured.
+- AI answers were tried with one small real model on 12 questions. How good the answers of the large
+  models are has not been measured.
 
 ## Run it yourself
 

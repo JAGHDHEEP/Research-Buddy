@@ -14,13 +14,13 @@ and with the hosted page in Chromium, Firefox and WebKit (the engine of Safari).
 
 ## Four kinds of tests
 
-**Ordinary tests** (143) check one behaviour each, from "a hyphen at a line break" to the whole app.
+**Ordinary tests** (145) check one behaviour each, from "a hyphen at a line break" to the whole app.
 Every bug listed in [audit.md](audit.md) that could come back has one.
 
 **Random input** (190 rounds, `test_random_input.py`). Nonsense text, nonsense AI replies and damaged
 PDFs go through the app. The tests do not know the right answer, but some promises must always hold:
 nothing crashes, no letter is lost when text is cut into sentences, and every highlight points inside
-the page. Longer runs of the same idea found crashes that nobody had thought of.
+the page. Longer runs of the same idea found crashes, and real quotes that the check rejected.
 
 **Browser tests** (7, `test_hosted_page.py`) use the hosted page as a reader would: ask, turn pages,
 upload files, compare papers, get a checked AI answer (the service is simulated, so no key is needed),
@@ -52,7 +52,8 @@ Rules that keep the numbers honest:
   them get 4,000 characters, the amount the first version used.
 - **Whole papers in the error margins.** Questions about one paper succeed or fail together. The
   bootstrap draws papers, not questions, which gives wider and more honest intervals.
-- **The test set was run three times,** once after each round of work, and nothing was tuned on it.
+- **The test set was only run when a round of work was finished:** three times on clean text and four
+  times on real PDFs. Nothing was tuned on it.
 
 ## What the numbers do not show
 
@@ -62,5 +63,7 @@ Rules that keep the numbers honest:
   "What does this paper propose?" gave a sensible sentence for about 33 of them. Questions that do not
   fit a paper, such as "Which datasets were used?" for a theory paper, still get the closest text, not
   a "no".
-- AI answers were tried with a small real model on a few questions. That shows that the check works,
-  not how good the answers of a large model are.
+- AI answers were tried with one small real model (Qwen3 4B) on 12 questions about real PDFs. All 12
+  replies could be read. The check accepted 22 of the 24 claims. It rejected 2 because the model had
+  miscopied "state-of-the-art". That shows that the check works, not how good the answers of a large
+  model are.
