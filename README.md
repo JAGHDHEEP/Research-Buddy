@@ -3,47 +3,67 @@
 Ask a research paper a question. Get the exact sentences that answer it, highlighted on the exact
 page.
 
-**[Open the app](https://jaghdheep.github.io/Research-Buddy/)**. It starts with a sample paper, so
-there is nothing to install, upload or sign up for.
+**[Open the app](https://jaghdheep.github.io/research-buddy-v2/)**. It starts with a sample paper,
+so there is nothing to install, upload or sign up for.
 
 ![Research Buddy answering "Which corpus was used for pre-training?" with the sentence highlighted on page 5 of the BERT paper](docs/screenshot.png)
 
 - **No API key needed.** Search runs on your own device. In the hosted version, Python itself runs
   inside the browser tab, so your papers are never uploaded.
 - **You can check every answer.** Each result is copied word for word and highlighted on the page.
-- **AI answers are optional, and checked.** If you add a key, a language model writes an answer. It
-  must quote the paper, and the app looks for each quote in the text. Invented quotes and changed
-  numbers are marked "Not verified".
+- **Several papers at once.** Search them together, or compare the best sentence from each.
+- **AI answers are optional, and checked.** If you add a key, the best passages go to a language
+  model, which writes an answer. It must quote the paper, and the app looks for each quote in the
+  text. Invented quotes and changed numbers are marked "Not verified".
+
+This is the second version of my
+[first Research Buddy](https://github.com/JAGHDHEEP/Research-Buddy/tree/ecf2ee87fce6de20c565100ff68fa3867531fc35).
+[What changed](#what-changed-since-the-first-version) is below.
 
 ## Does it work?
 
 I tested it on [QASPER](https://allenai.org/data/qasper), a public set of questions that
-researchers asked about real papers, with the evidence marked by hand. These are 1,273 questions
-about 416 papers that were not used for training or tuning. Every method may return 4,000
-characters, the amount the first version sent to the language model.
+researchers asked about real papers, with the evidence marked by hand. The test part has
+1,273 questions about 403 papers, none of them used for training or tuning. Every method may
+return 4,000 characters, the amount the first version sent to the language model.
 
 | Method | Evidence found |
 | --- | --- |
-| Random passages | 27.1% |
+| Random passages | 27.8% |
 | First version's method, small embedding model | 62.5% |
 | First version's method, transformer embeddings (bge-small) | 67.6% |
-| Keyword search only (BM25) | 68.9% |
-| Keywords + embeddings, equal weight | 72.9% |
-| **Research Buddy: keywords + embeddings + trained ranker** | **77.5%** |
+| Keyword search only (BM25) | 70.0% |
+| Keywords + embeddings, equal weight | 73.4% |
+| **Research Buddy: keywords + embeddings + trained ranker** | **78.1%** |
 
-That is 9.9 points more than the first version's method (95% interval: 7.3 to 12.4). The app also
-picks three sentences to show. At least one of them is marked evidence for 44.1% of the questions,
-against 36.3% when picking the three most similar sentences.
+That is 10.4 points more than the first version's method (95% interval: 7.9 to 13.0). The app also
+picks three sentences to show. At least one of them is marked evidence for 44.9% of the questions,
+against 36.2% when picking the three most similar sentences. For AI answers the model gets 12,000
+characters, and those hold 94.5% of the evidence.
+
+**On real PDFs the numbers are lower.** QASPER comes as clean text, but people upload PDFs. So I also
+ran the whole path, from the arXiv PDF to the result, on 100 of the test papers (326 questions):
+
+| Real PDFs | Evidence found |
+| --- | --- |
+| First version's method, small embedding model | 49.5% |
+| **Research Buddy** | **60.8%** |
+| Upper limit: evidence that is in the PDF's text at all | 86.4% |
+
+The upper limit is not 100% because the PDF on arXiv is often another version of the paper than the
+one the evidence was marked in, and because tables or footnotes still interrupt some sentences.
 
 The first version used OpenAI's `ada-002` embeddings, which need a paid key, so `bge-small` stands
 in for them. It scores a little higher than `ada-002` on the public
-[MTEB retrieval benchmark](https://huggingface.co/BAAI/bge-small-en-v1.5#evaluation).
+[MTEB retrieval benchmark](https://huggingface.co/BAAI/bge-small-en-v1.5#evaluation). I ran the test
+part before and after the code review described below, and did not tune anything on it.
 
 ## How it works
 
 ```text
 PDF, Word or text file
-  │  document.py   clean the text, find section headings, remember where each letter sits
+  │  document.py   clean the text and remember where each letter sits on the page
+  │  headings.py   find the sections from bookmarks, fonts and numbering
   ▼
 passages.py        cut into passages of whole sentences, leave out the reference list
   ▼
@@ -65,14 +85,15 @@ Some choices worth explaining:
   training. "What is this paper about?" has its own simple rule instead.
 - **No overlap between passages.** Overlap is common advice, but it lowered the score here, because
   repeated text uses up room.
+- **A bigger ranker was not worth it.** Ten more signals and gradient boosting gave no gain that
+  held up on both sets of papers I tried them on, so the ranker stayed simple.
 - **No confident "not in this paper".** I tried to detect unanswerable questions from the search
   scores. It was barely better than guessing (AUC 0.57), so the app only points out when most of
   the question's key words are missing from the text.
 
 ## What changed since the first version
 
-The [first version](https://github.com/JAGHDHEEP/Research-Buddy/tree/ecf2ee87fce6de20c565100ff68fa3867531fc35)
-was a Streamlit form around LangChain and OpenAI.
+The first version was a Streamlit form around LangChain and OpenAI.
 
 | | First version | Now |
 | --- | --- | --- |
@@ -81,11 +102,30 @@ was a Streamlit form around LangChain and OpenAI.
 | Sources | Always lists all five retrieved chunks | The exact sentences, highlighted on the page |
 | Checking the AI | None | Every quote and number is looked up in the paper |
 | Dependencies | 98 pinned packages that no longer install on current Python | 4 packages, tested on Python 3.10 and 3.14 |
-| Tests | None | 47 tests, run on every change |
+| Tests | None | 122 tests, run on every change, two of them in a real browser |
 | Papers at once | One | Several |
 
 I removed the "email me the answer" box. Anyone could use it to send email to any address from the
 app's account. There is a download button instead.
+
+### Bugs found by rereading every line
+
+When the new version worked, I went through all of it again and tried it on about 200 real PDFs.
+Each of these now has a test:
+
+- **Appendices were missing from the search.** Everything after "References" was treated as part of
+  the reference list. For one paper that was 63% of its text.
+- **Letters vanished.** Some PDFs store "ff" or "fi" as one odd code, so "different" was read as
+  "di erent".
+- **Footnotes cut sentences in half** when a sentence continued in the next column.
+- **The quote check was too kind to numbers.** It ignored the decimal point, so 15 passed for 1.5.
+- **A failed AI request was sent again on every click.**
+- **The hosted page could say "Starting Python" forever** when a download failed.
+- **My error margins were too narrow.** Questions about the same paper succeed or fail together, so
+  the bootstrap now draws whole papers, not single questions.
+
+These fixes matter for the papers they affect. They moved the average on unseen PDFs only a little,
+from 60.1% to 60.8%.
 
 ## Limits
 
@@ -109,8 +149,9 @@ Tests and evaluation:
 ```bash
 pip install -r requirements-dev.txt
 pytest
-python -m eval.run     # the table above, except the transformer row (downloads 15 MB)
-python -m eval.train   # retrain the ranker
+python -m eval.run                 # the first table, except the transformer row (downloads 15 MB)
+python -m eval.pdfs --papers 20    # the second table, on fewer papers (downloads them from arXiv)
+python -m eval.train               # retrain the ranker
 ```
 
 The hosted version needs no build step. [`index.html`](index.html) loads the same Python files with
@@ -118,10 +159,9 @@ The hosted version needs no build step. [`index.html`](index.html) loads the sam
 
 ## Credits
 
+Built with the help of an AI coding assistant, [Claude Code](https://claude.com/claude-code).
+
 Code: [MIT](LICENSE). Embeddings:
 [potion-base-8M](https://huggingface.co/minishlab/potion-base-8M) (MIT), stored here with 8-bit
 numbers. Data: [QASPER](https://allenai.org/data/qasper), Dasigi et al., 2021 (CC BY 4.0). Sample
 paper: [BERT](https://aclanthology.org/N19-1423/), Devlin et al., 2019 (CC BY 4.0).
-
-Related experiments: [research-buddy-nextgen](https://github.com/JAGHDHEEP/research-buddy-nextgen)
-and [research-buddy-evidence-desk](https://github.com/JAGHDHEEP/research-buddy-evidence-desk).

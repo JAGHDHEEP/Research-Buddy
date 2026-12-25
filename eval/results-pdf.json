@@ -18,17 +18,17 @@
    ]
   },
   "Prototype's method: 800-character chunks, embeddings only": {
-   "mean": 0.493,
+   "mean": 0.495,
    "ci": [
-    0.443,
+    0.447,
     0.542
    ]
   },
   "Research Buddy": {
-   "mean": 0.609,
+   "mean": 0.608,
    "ci": [
-    0.549,
-    0.666
+    0.548,
+    0.665
    ]
   }
  }

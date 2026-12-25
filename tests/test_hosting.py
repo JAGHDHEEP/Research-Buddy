@@ -21,10 +21,16 @@ def test_index_html_lists_every_file_the_app_needs():
     assert (ROOT / ".nojekyll").exists()  # otherwise GitHub Pages hides .streamlit/
 
 
-def test_readme_numbers_match_the_results_file():
+def test_readme_numbers_match_the_results_files():
     readme = (ROOT / "README.md").read_text()
-    results = json.loads((ROOT / "eval" / "results.json").read_text())
-    for name, score in results["scores"].items():
-        assert f"{score['mean']:.1%}" in readme, name
-    assert f"{results['gain']['mean'] * 100:.1f} points" in readme
-    assert f"{results['questions']:,} questions" in readme
+    for file in ("results.json", "results-pdf.json"):
+        results = json.loads((ROOT / "eval" / file).read_text())
+        for name, score in results["scores"].items():
+            if name != "In the part that is searched":  # almost the same as the row above it
+                assert f"{score['mean']:.1%}" in readme, name
+        assert f"{results['questions']:,}" in readme
+        assert f"{results['papers']}" in readme
+    gain = json.loads((ROOT / "eval" / "results.json").read_text())["gain"]
+    low, high = (f"{value * 100:.1f}" for value in gain["ci"])
+    assert f"{gain['mean'] * 100:.1f} points" in readme
+    assert f"{low} to {high}" in readme
