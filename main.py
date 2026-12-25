@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from pathlib import Path
 
 import streamlit as st
@@ -42,10 +43,12 @@ STYLE = """
 <style>
 .block-container { padding-top: 3.2rem; max-width: 1280px; }
 h1 { letter-spacing: -0.02em; padding-bottom: 0 !important; }
+.stMain h2 { font-size: 1.75rem; }
+[data-testid="stCaptionContainer"] { opacity: 1; color: #5c5650; }
 .rb-quote { font-size: 1.02rem; line-height: 1.55; margin: 0 0 .5rem; overflow-wrap: anywhere; }
 .rb-quote mark { background: #ffe27a; color: #1f1a17; padding: .08em .15em;
   border-radius: 3px; box-decoration-break: clone; -webkit-box-decoration-break: clone; }
-.rb-where { font-size: .85rem; opacity: .75; margin: 0; overflow-wrap: anywhere; }
+.rb-where { font-size: .85rem; color: #5c5650; margin: 0; overflow-wrap: anywhere; }
 .rb-claim { font-size: 1.08rem; line-height: 1.5; margin: 0 0 .15rem; }
 .rb-ok, .rb-bad { font-size: .85rem; margin: 0; overflow-wrap: anywhere; }
 .rb-ok { color: #17703a; } .rb-bad { color: #b3261e; font-weight: 600; }
@@ -82,7 +85,7 @@ def main() -> None:
             "Add your own paper in the sidebar."
         )
     for problem in st.session_state.problems:
-        st.error(problem)
+        st.error(as_text(problem))
     if not index.passages:
         st.info("Add a readable paper in the sidebar to start.")
         return
@@ -208,7 +211,7 @@ def model_answer(
 ) -> list[Claim]:
     """Ask once per question. Later clicks reuse the reply, or the error, without paying again."""
     state = st.session_state
-    st.subheader("Answer")
+    st.header("Answer")
     asked = (question, compare, state.indexed, provider.name, model, key)
     if state.get("asked") != asked:
         state.update(asked=asked, claims=[], model_error="")
@@ -219,7 +222,7 @@ def model_answer(
         except ModelError as error:
             state.model_error = str(error)
     if state.model_error:
-        st.error(state.model_error)
+        st.error(as_text(state.model_error))
         st.button("Try again", on_click=lambda: state.pop("asked", None))
     elif not state.claims:
         st.info("The model did not find an answer in the passages it was given.")
@@ -246,7 +249,7 @@ def show_claims(claims: list[Claim], shown: Place, index: Index) -> None:
 
 
 def show_quotes(question: str, index: Index, quotes: list[Quote], shown: Place) -> None:
-    st.subheader("Best matches in the paper" if len(index.papers) == 1 else "Best matches")
+    st.header("Best matches in the paper" if len(index.papers) == 1 else "Best matches")
     if missing := index.missing_words(question):
         st.warning(
             f"Not found in the text: {', '.join(missing)}. The paper may not answer this question."
@@ -257,7 +260,7 @@ def show_quotes(question: str, index: Index, quotes: list[Quote], shown: Place) 
     for number, quote in enumerate(quotes):
         with st.container(border=True):
             st.html(
-                f'<p class="rb-quote">{html.escape(quote.text)}</p>'
+                f'<p class="rb-quote">{html.escape(quote.full_text)}</p>'
                 f'<p class="rb-where">{html.escape(describe(quote, index))}</p>'
             )
             page_button(quote, shown, f"quote-{number}")
@@ -265,6 +268,11 @@ def show_quotes(question: str, index: Index, quotes: list[Quote], shown: Place) 
         "Copied word for word from the paper. If the paper does not answer your question, "
         "these are only the closest text."
     )
+
+
+def as_text(message: str) -> str:
+    """Show a file name or an error as it is, not as Markdown."""
+    return re.sub(r"([\\`*_\[\]<>$:~#|!])", r"\\\1", message)
 
 
 def describe(quote: Quote, index: Index) -> str:
@@ -298,13 +306,13 @@ def show_paper(index: Index, evidence: list[Quote], shown: Place) -> None:
     if len(index.papers) > 1:
         st.html(f'<p class="rb-where">{html.escape(paper.name)}</p>')
     if not paper.pdf:
-        st.subheader("In context")
+        st.header("In context")
         for quote in here:
             st.html(f'<p class="rb-quote">{in_context(quote)}</p>')
         return
     number, last = shown[1], len(paper.pages)
     title, back, forward = st.columns([6, 1, 1], vertical_alignment="center")
-    title.subheader(f"Page {number} of {last}")
+    title.header(f"Page {number} of {last}")
     back.button(
         "‹", help="Previous page", disabled=number == 1, width="stretch",
         on_click=go_to, args=((paper.name, number - 1),),
@@ -319,7 +327,11 @@ def show_paper(index: Index, evidence: list[Quote], shown: Place) -> None:
     whole = switch.toggle("Whole page", value=False) if here else True
     spans = tuple((quote.start, quote.end) for quote in here)
     image = draw_page(paper, number, here, (st.session_state.indexed, *shown, spans, whole), whole)
-    st.image(image, width="stretch")
+    if image:
+        marked = " The quoted sentences are highlighted." if here else ""
+        st.image(image, width="stretch", alt=f"Page {number} of {paper.name}.{marked}")
+    else:
+        st.warning("This page is damaged, so it cannot be shown.")
 
 
 def choose_section(paper: Paper) -> None:

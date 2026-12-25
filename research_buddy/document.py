@@ -12,6 +12,7 @@ import codecs
 import ctypes
 import io
 import re
+import unicodedata
 import zipfile
 import zlib
 from collections import Counter
@@ -21,7 +22,7 @@ from typing import NamedTuple
 from xml.etree import ElementTree
 
 from .headings import Line, body_style, find_headings
-from .words import LIGATURES, TH, TT
+from .words import TH, TO_LETTERS, TT
 
 SUPPORTED = ("pdf", "docx", "txt", "md")
 
@@ -33,12 +34,32 @@ WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 # Axis labels and table cells come out of a PDF as long runs of bare numbers.
 NUMBER_RUN = re.compile(r"(?:(?<!\S)[-+\u2212]?\d+(?:\.\d+)?%?(?:\s+|$)){6,}")
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+BAD_DATA = (LookupError, ValueError, EOFError, OSError)  # zipfile raises these on broken files
 MAX_XML_BYTES = 60_000_000  # a small zip can hold a huge file
 # Papers made with one ACM template have control characters in place of some letter pairs.
 # Other PDFs can use the same codes for other signs, so the letters around them have to fit.
 PAIR_CODES = {"\x80": "ﬁ", "\x82": "ﬀ", "\x8a": TT, "\x8c": TH}
 PAIR_CODE = re.compile(r"\x80(?=[a-z\x82\x8a])|(?<=[A-Za-z\x80])[\x82\x8a]|\x8c(?=[a-z\x80])")
 SHIFTED_LINE = re.compile(r"[^\r\n]*\x03[^\r\n]*\x03[^\r\n]*")  # \x03 is a space, 29 too low
+SURROGATES = re.compile(r"[\ud800-\udbff][\udc00-\udfff]")  # two halves of one character
+# TeX prints an accent and a letter on top of each other: "M\u00a8uller". Circumflex and tilde
+# are also signs in formulas, so those two only count in the middle of a word.
+LOOSE_ACCENT = re.compile(
+    r"([\u00b4\u00a8\u02c7\u00b8])(?!s\b)([A-Za-z\u0131])"
+    r"|(?<=[A-Za-z]{2})([\u02c6\u02dc])([A-Za-z\u0131])"
+    r"|(\u02da)([Aa])"
+)
+COMBINING = {
+    "\u00b4": "\u0301",
+    "\u00a8": "\u0308",
+    "\u02c7": "\u030c",
+    "\u00b8": "\u0327",
+    "\u02c6": "\u0302",
+    "\u02dc": "\u0303",
+    "\u02da": "\u030a",
+}
+# A word split across two pages, with the page number stuck to its first half.
+PAGE_NUMBER_IN_WORD = re.compile(r"[\x02\ufffe](\d{0,4})(?=\s*\Z)")
 ARXIV_STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s+\[[\w.-]+\]\s+\d{1,2} \w{3} \d{4}")
 MIN_FULL_LINE = 20  # characters
 GONE = "\0"  # takes the place of a removed character, so that offsets stay the same
@@ -122,6 +143,7 @@ def _read_pdf(name: str, data: bytes) -> list[Page]:
             # on some pages, and then every highlight after it would be in the wrong place.
             get = pdfium.raw.FPDFText_GetUnicode
             text = "".join(chr(get(text_page, i)) for i in range(text_page.count_chars()))
+            text = SURROGATES.sub(_join_surrogates, text)
             text = SHIFTED_LINE.sub(_shift_back, text)
             fonts = {
                 line.start(): _font(text_page, line.start(), line.group())
@@ -132,6 +154,17 @@ def _read_pdf(name: str, data: bytes) -> list[Page]:
         return clean_pages(raw_pages, _bookmarks(pdf), keep_index=True)
     finally:
         pdf.close()
+
+
+def _join_surrogates(pair: re.Match[str]) -> str:
+    return pair.group().encode("utf-16", "surrogatepass").decode("utf-16") + GONE
+
+
+def _join_accent(match: re.Match[str]) -> str:
+    accent, letter = filter(None, match.groups())
+    letter = "i" if letter == "\u0131" else letter
+    joined = unicodedata.normalize("NFC", letter + COMBINING[accent])
+    return GONE + joined if len(joined) == 1 else match.group()
 
 
 def _shift_back(line: re.Match[str]) -> str:
@@ -189,10 +222,10 @@ def _read_docx(name: str, data: bytes) -> RawPage:
             headings = _heading_styles(archive)
     except UnreadableFile:
         raise
-    except (zipfile.BadZipFile, zlib.error, KeyError, ElementTree.ParseError) as error:
-        raise UnreadableFile(f"{name} is damaged or is not a real .docx file.") from error
     except (RuntimeError, NotImplementedError) as error:
         raise UnreadableFile(f"{name} is password protected.") from error
+    except (zipfile.BadZipFile, zlib.error, ElementTree.ParseError, *BAD_DATA) as error:
+        raise UnreadableFile(f"{name} is damaged or is not a real .docx file.") from error
     page = RawPage("")
     for paragraph in root.iter(f"{W}p"):
         text = " ".join("".join(_word_text(paragraph)).split())
@@ -285,18 +318,20 @@ def clean_pages(
         index: list[int] = []
         sections = [Section(current, 0, 0)] if current else []
         heading_ends = -1
-        last_size = 0.0
+        last_font, last_size = "", 0.0
         for n, line in enumerate(lines):
             if heading := headings.get((p, n)):
                 current = heading.title
                 heading_ends = n + heading.lines - 1
-                if heading.lines:
-                    _new_paragraph(chars, index, line.start)
+                _new_paragraph(chars, index, line.start)
                 sections.append(Section(current, len(chars), len(chars)))
-            elif len(line.text) >= MIN_FULL_LINE:  # shorter ones can be part of an equation
+            # Lines shorter than this can be part of an equation.
+            if n > heading_ends and len(line.text) >= MIN_FULL_LINE:
                 if last_size and abs(line.size - last_size) > 0.06 * last_size:
                     _new_paragraph(chars, index, line.start)  # a caption, a footnote or a table
-                last_size = line.size
+                if p == 0 and not current and last_font and line.font != last_font:
+                    _new_paragraph(chars, index, line.start)  # from the addresses to the abstract
+                last_font, last_size = line.font, line.size
             _append_line(chars, index, line)
             if n == heading_ends:
                 _new_paragraph(chars, index, line.start)
@@ -336,6 +371,8 @@ def _lines(raw: RawPage, words: set[str]) -> list[Line]:
     # The stamp on the side of arXiv papers can be in the middle of a line, even of a word.
     text = ARXIV_STAMP.sub(lambda stamp: GONE * len(stamp.group()), raw.text)
     text = PAIR_CODE.sub(lambda code: PAIR_CODES[code.group()], text)
+    text = LOOSE_ACCENT.sub(_join_accent, text)
+    text = PAGE_NUMBER_IN_WORD.sub(lambda match: "-" + GONE * len(match[1]), text)
     text = _drop_number_runs(_mend_split_words(text, words))
     return [
         Line(
@@ -423,7 +460,7 @@ def _append_line(chars: list[str], index: list[int], line: Line) -> None:
             if not chars or chars[-1].isspace():
                 continue
             char = " "
-        for letter in char.translate(LIGATURES):
+        for letter in char.translate(TO_LETTERS):
             if letter.isprintable():  # GONE is not
                 chars.append(letter)
                 index.append(offset + i)

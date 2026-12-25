@@ -64,3 +64,27 @@ def test_other_scripts():
     german = "Überall wird das Modell trainiert. Ähnliche Werte fanden wir auch hier."
     chinese = "我们使用两个数据集进行训练。结果比以前的方法更好。"
     assert len(split_sentences(german)) == len(split_sentences(chinese)) == 2
+
+
+def test_a_sentence_that_continues_on_the_next_page():
+    pages = [
+        Page(1, "We like whales and boats a lot. This is the first half of a"),
+        Page(2, "sentence about whales and boats. This one is separate."),
+        Page(3, "A new page with a new sentence."),
+    ]
+    first, second, third = split_paper(Paper("p", pages))
+    whole = "This is the first half of a sentence about whales and boats."
+    assert first.full_text.endswith(whole)
+    assert second.full_text.startswith(whole)
+    assert first.text.endswith("the first half of a")  # only this part is on the page
+    assert not second.after
+    assert not third.before
+
+
+def test_a_word_that_continues_on_the_next_page():
+    pages = [Page(1, "The scan is self-"), Page(2, "gated and quick.")]
+    assert split_paper(Paper("p", pages))[0].full_text == "The scan is self-gated and quick."
+
+
+def test_a_paper_with_nothing_to_search():
+    assert split_paper(Paper("p", [Page(1, "")])) == []

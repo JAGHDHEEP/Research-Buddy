@@ -3,7 +3,7 @@ import json
 import numpy as np
 import pytest
 
-from research_buddy.document import Page, Paper
+from research_buddy.document import Page, Paper, Section
 from research_buddy.search import (
     BM25,
     CONTEXT_CHARS,
@@ -64,3 +64,60 @@ def test_ranker_file_matches_the_code():
     ranker = json.loads(RANKER_FILE.read_text())
     assert ranker["passage"]["features"] == PASSAGE_FEATURES
     assert ranker["sentence"]["features"] == SENTENCE_FEATURES
+
+
+def paper(*sections):
+    """A paper with one section per page."""
+    return Paper(
+        "p", [Page(i, text, [Section(title, 0, 0)]) for i, (title, text) in enumerate(sections, 1)]
+    )
+
+
+def first_quote(embedder, paper, question):
+    return best_quotes(Index([paper], embedder).search(question))[0].text
+
+
+def test_the_abstract_is_found_without_its_heading(embedder):
+    whales = paper(
+        ("Songs of the Whale", "Whales sing. In this work, we measure how far their songs travel."),
+        ("1 Introduction", "We present earlier work on songs. Many people proposed to listen."),
+        ("Results", "We present a table of songs. We propose to read it from left to right."),
+    )
+    answer = first_quote(embedder, whales, "What does this paper propose?")
+    assert "we measure how far" in answer
+
+
+def test_limitations_are_those_of_the_paper_itself(embedder):
+    whales = paper(
+        ("Introduction", "A limitation of earlier studies is that they had no microphones."),
+        ("Setup", "Because of hardware limitations we stored the songs in small files."),
+        ("Discussion", "Our songs all come from one ocean. We did not record any whales at night."),
+    )
+    assert "at night" in first_quote(embedder, whales, "What are the limitations?")
+    # A question about someone else's limits is an ordinary question.
+    assert "microphones" in first_quote(
+        embedder, whales, "What limitation do earlier studies have?"
+    )
+
+
+def test_rows_of_a_table_do_not_crowd_out_sentences(embedder):
+    table = "Whale songs length km blue 12 fin 9 grey 7 orca 3 whale songs length km min max avg"
+    sentence = "The length of the songs of a whale is between three and twelve minutes in the sea."
+    whales = paper(("Results", table), ("Results", sentence))
+    assert first_quote(embedder, whales, "What is the length of whale songs?") == sentence
+
+
+def test_a_sentence_on_two_pages_is_shown_whole_and_once(embedder):
+    pages = [Page(1, "The first half of a sentence about"), Page(2, "whales and boats.")]
+    index = Index([Paper("p", pages)], embedder)
+    for question in ("sentence about whales", "first half of a sentence", "boats"):
+        quotes = best_quotes(index.search(question))
+        assert [q.full_text for q in quotes] == [
+            "The first half of a sentence about whales and boats."
+        ]
+
+
+def test_a_sentence_that_the_page_cuts_off(embedder):
+    pages = [Page(1, "The first half of a sentence about"), Page(2, "Figure 1. A boat.")]
+    quote = best_quotes(Index([Paper("p", pages)], embedder).search("first half of a sentence"))[0]
+    assert quote.full_text == "The first half of a sentence about …"

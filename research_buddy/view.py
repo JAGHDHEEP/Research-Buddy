@@ -18,8 +18,11 @@ Box = tuple[float, float, float, float]  # left, top, right, bottom in pixels
 
 def page_image(
     paper: Paper, number: int, quotes: list[Quote], whole: bool = True, width: int = 1400
-) -> Image:
-    """The page as an image. Unless `whole`, cut to the part around the highlights."""
+) -> Image | None:
+    """The page as an image, or None if it is damaged.
+
+    Unless `whole`, the image is cut to the part around the highlights.
+    """
     import pypdfium2 as pdfium
     from PIL import Image, ImageChops, ImageDraw
 
@@ -39,6 +42,8 @@ def page_image(
             draw.rounded_rectangle(box, radius=4, fill=HIGHLIGHT)
         marked = ImageChops.multiply(image, marks)  # like a marker pen: the text stays black
         return marked if whole or not boxes else marked.crop(_around(boxes, image))
+    except pdfium.PdfiumError:
+        return None
     finally:
         pdf.close()
 

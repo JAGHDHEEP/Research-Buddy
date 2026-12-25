@@ -15,6 +15,7 @@ from research_buddy.answer import (
     read_reply,
     to_markdown,
 )
+from research_buddy.document import Page, Paper
 from research_buddy.search import best_quotes
 
 
@@ -202,3 +203,16 @@ def test_reasons_and_broken_connections_are_reported(hits, papers, server, monke
     monkeypatch.setattr("urllib.request.urlopen", cut_off)
     with pytest.raises(ModelError, match="Could not reach"):
         ask_model("Which corpus?", hits, papers, server.provider, "key")
+
+
+def test_a_quote_may_run_over_a_page_break():
+    pages = [
+        Page(1, "We like boats. The whales sang all"),
+        Page(2, "night long near the coast. End."),
+    ]
+    papers = {"p": Paper("p", pages)}
+    claim = check_claim("Songs.", 1, "whales sang all night long near", [], papers)
+    assert claim.problem == ""
+    assert (claim.quote.page, claim.quote.text) == (1, "whales sang all")
+    assert claim.quote.full_text == "whales sang all night long near"
+    assert check_claim("Songs.", 1, "whales sang all day long near", [], papers).quote is None

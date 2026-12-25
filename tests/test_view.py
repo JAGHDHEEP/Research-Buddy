@@ -45,3 +45,11 @@ def test_a_very_tall_page_does_not_use_up_the_memory():
     pdf.save(file)
     image = page_image(Paper("tall.pdf", [Page(1, "")], file.getvalue()), 1, [])
     assert max(image.size) <= 4000
+
+
+def test_a_damaged_page_has_no_image(bert, monkeypatch):
+    def broken(*args):
+        raise pdfium.PdfiumError("Failed to load page.")
+
+    monkeypatch.setattr(pdfium.PdfDocument, "__getitem__", broken)
+    assert page_image(bert, 1, []) is None

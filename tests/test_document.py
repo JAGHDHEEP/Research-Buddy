@@ -8,7 +8,7 @@ import pytest
 from research_buddy import document
 from research_buddy.document import RawPage, UnreadableFile, load
 from research_buddy.document import clean_pages as clean
-from research_buddy.words import LIGATURES
+from research_buddy.words import plain
 
 
 def clean_pages(texts):
@@ -67,7 +67,9 @@ def test_every_character_knows_its_place_in_the_pdf(bert):
         for char, raw in zip(page.text, page.raw_index, strict=True):
             if not char.isspace() and char != "-":
                 there = chr(pdfium.raw.FPDFText_GetUnicode(text_page, raw))
-                assert char in there.translate(LIGATURES)
+                assert plain(char) in plain(there).replace(
+                    "ı", "i"
+                )  # the accent is a mark of its own
 
 
 def test_reads_word_files():
@@ -234,3 +236,60 @@ def test_a_footnote_does_not_cut_a_sentence_in_half():
         for char, at in zip(page.text, page.raw_index, strict=True)
         if char.isalnum()
     )
+
+
+def test_letters_of_formulas_are_kept():
+    """They used to vanish: "for every ≥ 2, which does not need to know ,"."""
+    page = clean([RawPage("for every 𝑇 ≥ 2, where ℎ and 𝐓 differ")], keep_index=True)[0]
+    assert page.text == "for every T ≥ 2, where h and T differ"
+    high, low = "\ud835", "\udc47"  # PDFs can give the two halves of a letter
+    text = document.SURROGATES.sub(document._join_surrogates, f"every {high}{low} ≥ 2")
+    assert len(text) == len(f"every {high}{low} ≥ 2")
+    assert text_of(text) == "every T ≥ 2"
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("M\u00a8uller and Garc\u00b4\u0131a", "Müller and García"),
+        ("Fran\u00b8cois Mu\u02dcnoz in \u02daA", "François Muñoz in Å"),
+        ("a na\u00a8\u0131ve baseline", "a naïve baseline"),
+        (
+            "it\u00b4s the estimate \u02c6x of y\u02c6i",
+            "it\u00b4s the estimate \u02c6x of y\u02c6i",
+        ),
+    ],
+)
+def test_accents_that_stand_apart(raw, expected):
+    assert text_of(raw) == expected
+
+
+def test_a_page_number_stuck_to_a_split_word():
+    assert (
+        text_of("we evaluate a free-running, self\x0212\r\n") == "we evaluate a free-running, self-"
+    )
+
+
+def test_the_abstract_starts_below_the_addresses():
+    rows = [
+        ("1 Universidad de Buenos Aires, Buenos Aires, Argentina", "Times-Italic"),
+        ("In this work, we investigate vortices in a", "Times"),
+        ("superconductor of a new kind.", "Times"),
+    ]
+    text, fonts = "", {}
+    for line, font in rows:
+        fonts[len(text)] = (font, 9.0, True)
+        text += line + "\n"
+    assert "Argentina\nIn this work" in clean([RawPage(text, fonts)])[0].text
+
+
+def test_a_word_file_with_a_damaged_directory(monkeypatch):
+    def broken(*args):
+        raise ValueError("negative seek value -15872")
+
+    monkeypatch.setattr(zipfile.ZipFile, "read", broken)
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("word/document.xml", "<w/>")
+    with pytest.raises(UnreadableFile, match="damaged"):
+        load("a.docx", data.getvalue())

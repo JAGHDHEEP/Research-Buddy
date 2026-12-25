@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import itertools
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from .document import Paper, Section
 from .headings import is_searchable
@@ -24,6 +25,7 @@ BOUNDARY = re.compile(
     r"|(?<=[。！？])"
     r"|\s*[•▪‣]\s*|\s*\n\s*"  # a bullet or a new line
 )
+GOES_ON = re.compile(r"[a-z]{2}|a ")  # the page starts in the middle of a sentence
 CLOSERS = '"”’)]'
 OPENERS = '"“‘(['
 
@@ -42,6 +44,8 @@ class Passage:
     section: str
     sentences: tuple[Sentence, ...]
     page_text: str = field(repr=False)
+    before: str = ""  # the start of the first sentence, if that is on the page before
+    after: str = ""  # the end of the last sentence, if that is on the next page
 
     @property
     def start(self) -> int:
@@ -54,6 +58,19 @@ class Passage:
     @property
     def text(self) -> str:
         return self.page_text[self.start : self.end].replace("\n", " ")
+
+    @property
+    def full_text(self) -> str:
+        """Also the parts of its first and last sentence that are on other pages."""
+        return join(self.before, self.text, self.after)
+
+
+def join(*parts: str) -> str:
+    """Put a sentence back together that a page break has cut in two."""
+    text = ""
+    for part in filter(None, parts):
+        text += part if not text or text.endswith("-") else f" {part}"
+    return text
 
 
 def split_sentences(text: str, base: int = 0) -> list[Sentence]:
@@ -137,7 +154,24 @@ def split_paper(paper: Paper, target: int = TARGET_CHARS) -> list[Passage]:
                 passages.append(
                     Passage(paper.name, page.number, section.title, tuple(group), page.text)
                 )
-    return passages
+    return _join_pages(passages)
+
+
+def _join_pages(passages: list[Passage]) -> list[Passage]:
+    """Give both halves of a sentence that a page break cuts in two the other half as well."""
+    joined = list(passages)
+    for i, (this, following) in enumerate(itertools.pairwise(passages)):
+        if (
+            following.page == this.page + 1
+            and this.end == len(this.page_text)
+            and this.page_text[-1] not in ".!?:"
+            and following.start == 0
+            and GOES_ON.match(following.page_text)
+        ):
+            first, second = this.sentences[-1].text, following.sentences[0].text
+            joined[i] = replace(joined[i], after=second.replace("\n", " "))
+            joined[i + 1] = replace(following, before=first.replace("\n", " "))
+    return joined
 
 
 def _group(sentences: list[Sentence], target: int) -> list[list[Sentence]]:

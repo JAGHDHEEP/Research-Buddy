@@ -8,10 +8,13 @@ import unicodedata
 # Some PDFs store "fi" and its relatives as one character. Unicode has none for "tt" and "Th",
 # so these two are codes that no text can contain.
 TT, TH = "\ufdd0", "\ufdd1"
-LIGATURES = str.maketrans(
-    {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
-    | {TT: "tt", TH: "Th"}
-)
+LIGATURES = {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
+# The "T" of a formula can be a character of its own, which nobody can type into a question.
+MATH_LETTERS = {
+    char: unicodedata.normalize("NFKC", char)
+    for char in ("\u210e", *map(chr, range(0x1D400, 0x1D800)))
+}
+TO_LETTERS = str.maketrans(LIGATURES | MATH_LETTERS | {TT: "tt", TH: "Th"})
 # Chinese, Japanese and Korean are written without spaces, so there each character counts.
 CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"
 WORD = re.compile(rf"[{CJK}]|(?:(?![{CJK}])[^\W_])+")
@@ -30,7 +33,7 @@ def count_words(text: str) -> int:
 
 def plain(text: str) -> str:
     """Lower case, without accents: "Naïve" becomes "naive"."""
-    text = unicodedata.normalize("NFD", text.translate(LIGATURES).lower())
+    text = unicodedata.normalize("NFD", text.translate(TO_LETTERS).lower())
     return "".join(char for char in text if unicodedata.category(char) != "Mn")
 
 

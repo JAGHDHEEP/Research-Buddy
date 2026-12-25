@@ -19,11 +19,12 @@ import numpy as np
 
 from .document import Paper
 from .embed import Embedder
-from .passages import Passage, split_paper
-from .words import WORD, count_words, keywords
+from .passages import Passage, join, split_paper
+from .words import STOPWORDS, WORD, count_words, keywords
 
 RANKER_FILE = Path(__file__).parent / "model" / "ranker.json"
 MIN_LABEL_WORDS = 5
+TABLE_SMALL_WORDS = 0.1  # sentences need "the" and "of", rows of a table do not
 CONTEXT_CHARS = 4000  # how much text to return: the prototype's 5 chunks of 800
 
 ASKS_FOR_NUMBER = re.compile(
@@ -48,13 +49,36 @@ ASKS_FOR_SUMMARY = re.compile(
     re.I,
 )
 SUMS_UP = re.compile(r"introduction|conclusions?|discussion|summary", re.I)
+INTRODUCTION = re.compile(r"\W*(?:[\dIVX]+[.\s]+)?introduction\b", re.I)
 FRONT_MATTER = re.compile(
     r"@|arxiv:|equal contribution|corresponding author|universit(y|é|ät)|department of", re.I
 )
 AUTHORS_SAY = re.compile(
-    r"\b(we|this (paper|work|article|study|survey|letter)|our (work|paper|method|approach|\w+)) "
+    r"\b(we|I|this (paper|work|article|study|survey|letter)|our (work|paper|method|approach|\w+)) "
     r"(\w+ ){0,2}(propos|introduc|present|show|find|found|describ|develop|demonstrat|study|studie"
-    r"|contribut|report|investigat|explor|apply|appli|provid|observ|review|release|survey)",
+    r"|contribut|report|investigat|explor|apply|appli|provid|observ|review|release|survey|measur"
+    r"|deriv|prove|establish|examin|analy|argue|construct|design|synthesi[sz]|ask|identif|quantif)",
+    re.I,
+)
+IN_THIS_PAPER = re.compile(r"\bin this (paper|work|article|study|letter)\b|^here,? we\b", re.I)
+
+# The same goes for "What are the limitations?". It is about the paper itself, but the word is
+# also used for the limits of hardware, budgets and other people's methods.
+ASKS_FOR_LIMITS = re.compile(
+    r"^what (are|were) (the |its |their |some )?(main |key )?"
+    r"(limitations?|weakness(es)?|shortcomings?|drawbacks?)"
+    r"( of (the|this|their) (paper|work|study|article|method|approach|model|authors?))?$",
+    re.I,
+)
+LIMITS_OF_THINGS = re.compile(
+    r"\b(hardware|memory|comput\w+|resource|space|time|budget|length|page|token) limitations?\b",
+    re.I,
+)
+LIMITS_TITLE = re.compile(r"limitation|threats to validity|caveats?\b", re.I)
+ADMITS_LIMITS = re.compile(
+    r"\blimitations?\b|\bcaveats?\b|\bshortcomings?\b|\b(is|are|was|were|remains?) limited\b"
+    r"|\bfuture (work|research|stud)|\b(we|our \w+|this \w+) (cannot|(do|does|did|could|can) not)\b"
+    r"|\bbeyond the scope\b|\bremains? (open|unclear|to be)\b",
     re.I,
 )
 
@@ -93,10 +117,19 @@ class Quote:
     start: int  # offsets into the page's text
     end: int
     score: float = 1.0
+    before: str = ""  # the start of the sentence, if that is on the page before
+    after: str = ""  # the end of the sentence, if that is on the next page
 
     @property
     def text(self) -> str:
         return self.page_text[self.start : self.end].replace("\n", " ")
+
+    @property
+    def full_text(self) -> str:
+        """The whole sentence, also when a page break cuts it in two."""
+        text = join(self.before, self.text, self.after)
+        at_end = self.page and self.end == len(self.page_text) and not self.after
+        return text + (" …" if at_end and text[-1:].isalnum() else "")
 
     @property
     def place(self) -> str:
@@ -106,7 +139,9 @@ class Quote:
 
 def quote_from(passage: Passage, start: int, end: int, score: float = 1.0) -> Quote:
     p = passage
-    return Quote(p.paper, p.page, p.section, p.page_text, start, end, score)
+    before = p.before if start == p.start else ""
+    after = p.after if end == p.end else ""
+    return Quote(p.paper, p.page, p.section, p.page_text, start, end, score, before, after)
 
 
 class BM25:
@@ -158,6 +193,8 @@ class Index:
             [bool(ABOUT_OTHER_PAPERS.search(p.section)) for p in self.passages]
         )
         self.is_work = np.array([bool(ABOUT_THE_WORK.search(p.section)) for p in self.passages])
+        self.is_opening = _before_introduction(self.passages)
+        self.is_table = np.array([_share_of_small_words(t) < TABLE_SMALL_WORDS for t in texts])
 
     def missing_words(self, question: str) -> list[str]:
         """The question's key words that are nowhere in the papers, if that is most of them.
@@ -178,9 +215,18 @@ class Index:
         if not self.passages:
             return []
         scores = _predict(self.ranker["passage"], self.passage_features(question))
-        summary = bool(ASKS_FOR_SUMMARY.search(question.strip(" ?.!")))
-        if summary:
-            scores = _boost(scores, [_summary_bonus(p) for p in self.passages])
+        scores = _boost(scores, -2.0 * self.is_table)
+        plain_question = question.strip(" ?.!")
+        rule = None
+        if ASKS_FOR_SUMMARY.search(plain_question):
+            rule = _summary_bonus
+        elif ASKS_FOR_LIMITS.search(plain_question):
+            rule = _limits_bonus
+        if rule:
+            bonus = [
+                rule(p, opening) for p, opening in zip(self.passages, self.is_opening, strict=True)
+            ]
+            scores = _boost(scores, [passage for passage, _ in bonus])
         chosen, used = [], 0
         for i in np.argsort(-scores, kind="stable"):
             if paper and self.passages[i].paper != paper:
@@ -195,13 +241,8 @@ class Index:
         sentence_scores = _predict(
             self.ranker["sentence"], self.sentence_features(question, chosen, scores)
         )
-        if summary:
-            bonus = [
-                2.0 * bool(AUTHORS_SAY.search(s.text)) + _summary_bonus(self.passages[i]) / 4
-                for i in chosen
-                for s in self.passages[i].sentences
-            ]
-            sentence_scores = _boost(sentence_scores, bonus)
+        if rule:
+            sentence_scores = _boost(sentence_scores, [x for i in chosen for x in bonus[i][1]])
         hits, at = [], 0
         for i in chosen:
             count = len(self.passages[i].sentences)
@@ -268,7 +309,7 @@ def best_quotes(hits: list[Hit], count: int = 3) -> list[Quote]:
         for sentence, score in zip(hit.passage.sentences, hit.sentence_scores, strict=True)
         if _is_readable(sentence.text)
     ]
-    unique = {quote.text: quote for quote in sorted(quotes, key=lambda quote: quote.score)}
+    unique = {quote.full_text: quote for quote in sorted(quotes, key=lambda quote: quote.score)}
     return sorted(unique.values(), key=lambda quote: -quote.score)[:count]
 
 
@@ -277,12 +318,55 @@ def _is_readable(text: str) -> bool:
     return count_words(text) >= MIN_LABEL_WORDS or text.endswith((".", "!", "?", "。"))
 
 
-def _summary_bonus(passage: Passage) -> float:
-    if FRONT_MATTER.search(passage.text):
-        return -3.0
-    if re.match("abstract", passage.section, re.I) or (passage.page <= 1 and not passage.section):
-        return 6.0  # some journals print the abstract without a heading
-    return 3.0 * bool(SUMS_UP.search(passage.section))
+def _before_introduction(passages: list[Passage]) -> list[bool]:
+    """Which passages are the abstract, whatever stands above it.
+
+    Some journals print it without a heading, and then the paper's title can look like one.
+    """
+    first: dict[str, int] = {}
+    for i, passage in enumerate(passages):
+        if passage.page <= 3 and INTRODUCTION.match(passage.section):
+            first.setdefault(passage.paper, i)
+    return [
+        i < first[p.paper] if p.paper in first else p.page <= 1 and not p.section
+        for i, p in enumerate(passages)
+    ]
+
+
+def _summary_bonus(passage: Passage, is_opening: bool) -> tuple[float, list[float]]:
+    """How much a passage, and each of its sentences, gains when the question is what it's about."""
+    says = [bool(AUTHORS_SAY.search(s.text)) for s in passage.sentences]
+    names = [bool(FRONT_MATTER.search(s.text)) for s in passage.sentences]
+    if any(names) and not any(a and not b for a, b in zip(says, names, strict=True)):
+        bonus = -3.0  # names and addresses only
+    elif is_opening or re.match("abstract", passage.section, re.I):
+        bonus = 6.0
+    else:
+        bonus = 3.0 * bool(SUMS_UP.search(passage.section))
+    return bonus, [
+        bonus / 4 + 2.0 * a + 1.0 * bool(a and IN_THIS_PAPER.search(s.text)) - 4.0 * b
+        for s, a, b in zip(passage.sentences, says, names, strict=True)
+    ]
+
+
+def _limits_bonus(passage: Passage, is_opening: bool) -> tuple[float, list[float]]:
+    """The same, for a question about the limits of the paper."""
+    admits = [
+        bool(ADMITS_LIMITS.search(LIMITS_OF_THINGS.sub("", s.text))) for s in passage.sentences
+    ]
+    section = passage.section
+    if LIMITS_TITLE.search(section):
+        bonus = 6.0
+    elif is_opening or INTRODUCTION.match(section) or ABOUT_OTHER_PAPERS.search(section):
+        bonus = -2.0  # these talk about the limits of earlier papers
+    else:
+        bonus = 1.5 * any(admits) + 1.5 * bool(SUMS_UP.search(section))
+    return bonus, [bonus / 4 + 2.0 * a for a in admits]
+
+
+def _share_of_small_words(text: str) -> float:
+    words = WORD.findall(text.lower())
+    return sum(word in STOPWORDS for word in words) / max(1, len(words))
 
 
 def _count_numbers(text: str) -> float:
@@ -303,7 +387,7 @@ def _predict(model: dict, features: np.ndarray) -> np.ndarray:
     return _sigmoid(scaled @ np.array(model["weights"]) + model["bias"])
 
 
-def _boost(scores: np.ndarray, amounts: list[float]) -> np.ndarray:
+def _boost(scores: np.ndarray, amounts: list[float] | np.ndarray) -> np.ndarray:
     return _sigmoid(_logit(scores) + np.array(amounts))
 
 

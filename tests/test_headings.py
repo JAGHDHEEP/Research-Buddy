@@ -106,3 +106,29 @@ def test_real_paper(bert):
     ]
     assert "References" in found
     assert "Appendix C: Additional Ablation Studies" in found
+
+
+def test_headings_set_like_the_text_around_them():
+    """Some Word files lose the bold font when they become a PDF."""
+    entries = [f"Smith, A. ({2000 + i}). A long title about whales and boats." for i in range(9)]
+    lines = ["Some text about whales.", "References", *entries]
+    page = [Line(i, text, "Times", 12) for i, text in enumerate(lines)]
+    assert find_headings([page], [])[0, 1].title == "References"
+    assert not find_headings([page[:2]], [])  # one word on a line proves nothing
+
+
+def test_an_abstract_is_not_thirty_pages_long():
+    pages = [[Line(0, "Abstract", "Times", 12), Line(9, "We study whales.", "Times", 12)]]
+    pages += [[Line(0, "More about whales.", "Times", 12)] for _ in range(4)]
+    found = find_headings(pages, [])
+    assert found[0, 0].title == "Abstract"
+    assert found[2, 0].title == ""
+
+
+def test_an_address_is_not_section_one():
+    page = [
+        Line(0, "1 Catholic University of Croatia, School of Medicine", "Times", 12),
+        Line(60, "We study how a virus spreads through many countries.", "Times", 10),
+        Line(120, "The text goes on with details for quite some time here.", "Times", 10),
+    ]
+    assert not find_headings([page], [])

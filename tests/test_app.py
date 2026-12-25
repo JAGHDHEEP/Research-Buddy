@@ -40,7 +40,7 @@ def button(app, label):
 
 
 def titles(app):
-    return [item.value for item in app.subheader]
+    return [item.value for item in app.main.header]
 
 
 def words(app):

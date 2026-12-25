@@ -3,6 +3,7 @@ base = "light"
 primaryColor = "#C2410C"
 textColor = "#1F1A17"
 secondaryBackgroundColor = "#F6F3EF"
+linkColor = "#9A3412"
 
 [server]
 maxUploadSize = 50

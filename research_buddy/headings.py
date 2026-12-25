@@ -16,7 +16,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
-from .words import LIGATURES
+from .words import TO_LETTERS
 
 NAMED_HEADINGS = (
     "abstract|summary|introduction|background|related works?|preliminar(?:y|ies)|"
@@ -39,7 +39,7 @@ AMBIGUOUS = re.compile(
 # "Abstract—We propose ..." starts a section without having a line of its own.
 RUN_IN_ABSTRACT = re.compile(r"abstract\s*[\u2014\u2013:.-]+\s*(?=\S)", re.I)
 ARABIC = re.compile(r"(\d{1,2}(?:\.\d{1,2}){0,2})\.?\s+(\S.*)")
-ROMAN_BOOKMARK = re.compile(r"^[IVX]{1,5}(?:-[A-Z]\d*)?\s+(?=[A-Z])")  # "IV-B Results"
+ROMAN_BOOKMARK = re.compile(r"^[IVX]{1,5}(?:-[A-Z]\d*)?\.?\s+(?=[A-Z])")  # "IV-B Results"
 ROMAN = re.compile(r"([IVX]{1,5})\.\s+(\S.*)")
 LETTER = re.compile(r"((?i:appendix)\s+)?([A-Z](?:\.\d{1,2}){0,2})[.:]?\s+(\S.*)")
 CONTENTS_LINE = re.compile(
@@ -47,6 +47,7 @@ CONTENTS_LINE = re.compile(
 )
 REFERENCE_TITLES = re.compile(REFERENCES, re.I)
 TITLE_WORD = re.compile(r"[^\W\d_][\w’'-]{2,}")  # labels in figures often have none: "T1 T2 TN"
+ADDRESS = re.compile(r"universi|institut|department|school of|college|laborator|hospital|@", re.I)
 YEAR = re.compile(r"\b(?:19|20)\d\d[a-z]?\b")
 BOLD = re.compile(r"bold|black|heavy|semibold|medi|cmbx|[-.]b$|tb$", re.I)
 ITALIC = re.compile(r"ital|obli|cmti|[-.]i$", re.I)
@@ -90,7 +91,11 @@ def find_headings(
     body = body_style(pages)
     found: dict[Place, Heading] = {}
     current, numbers = "", _Numbering()
+    since = 0  # the page where the current section started
     for p, page in enumerate(pages):
+        if current.lower() == "abstract" and p - since > 1:  # no abstract is this long
+            current = ""
+            found[p, 0] = Heading(current, lines=0)
         if is_reference_section(current) and not _looks_like_references(page):
             current = "Appendix"  # its own heading was not recognised
             found[p, 0] = Heading(current, lines=0)
@@ -114,7 +119,7 @@ def find_headings(
                 if is_section_of_appendix and (match := LETTER.fullmatch(heading.title)):
                     heading.title = f"Appendix {match[2]}: {match[3]}"
                 found[p, n] = heading
-                current = heading.title
+                current, since = heading.title, p
                 skip = max(0, heading.lines - 1)
                 numbers.after_references |= is_reference_section(current)
     return found
@@ -168,6 +173,10 @@ def _well_known_heading(
         numbered = title != text
         if numbered or not AMBIGUOUS.fullmatch(title) or not body[0] or _is_large(line, body):
             return Heading(title.capitalize() if title.isupper() else title)
+    if not current and text.lower() == "abstract":
+        return Heading("Abstract")
+    if REFERENCE_TITLES.fullmatch(title) and _looks_like_references(page[n + 1 :], at_least=300):
+        return Heading(title.capitalize())  # set like the text around it, but the list follows
     if not current and RUN_IN_ABSTRACT.match(text):
         return Heading("Abstract", lines=0)
     if not is_reference_section(current) and _starts_reference_list(page, n):
@@ -180,6 +189,8 @@ def _numbered_or_large_heading(
 ) -> Heading | None:
     line, text = page[n], page[n].text.strip()
     if not 3 <= len(text) <= 100 or text[-1] in ".,;:" or not _stands_out(line, body):
+        return None
+    if not current and ADDRESS.search(text):  # "1 University of ..." under the authors' names
         return None
     has_fonts = bool(body[0])
     title = numbers.accept(text, line, has_fonts)
@@ -303,10 +314,16 @@ def _starts_reference_list(page: list[Line], n: int) -> bool:
     return all(f"[{i}]" in rest for i in (2, 3, 4, 5)) and len(YEAR.findall(rest)) >= 5
 
 
-def _looks_like_references(page: list[Line]) -> bool:
-    """Reference lists name a year in almost every entry. Appendices hardly mention any."""
-    text = " ".join(line.text for line in page)
-    return len(text) < 300 or 1000 * len(YEAR.findall(text)) / len(text) > 1.5
+def _looks_like_references(lines: list[Line], at_least: int = 0) -> bool:
+    """Reference lists name a year in almost every entry. Appendices hardly mention any.
+
+    A text that is too short to tell counts as references, unless it has to have `at_least`
+    this many characters.
+    """
+    text = " ".join(line.text for line in lines)
+    if len(text) < 300:
+        return len(text) >= at_least
+    return 1000 * len(YEAR.findall(text)) / len(text) > 1.5
 
 
 def _without_number(text: str) -> str:
@@ -318,10 +335,10 @@ def _without_number(text: str) -> str:
 
 
 def _letters(text: str) -> str:
-    return "".join(char for char in text.translate(LIGATURES).casefold() if char.isalnum())
+    return "".join(char for char in text.translate(TO_LETTERS).casefold() if char.isalnum())
 
 
 def _tidy(title: str) -> str:
     title = _without_number(title) if ARABIC.match(title) else title
-    title = re.sub(r"\s+", " ", title.translate(LIGATURES))
+    title = re.sub(r"\s+", " ", title.translate(TO_LETTERS))
     return "".join(char for char in title if char.isprintable()).strip()

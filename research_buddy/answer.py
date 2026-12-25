@@ -7,6 +7,7 @@ paper. That check is ordinary string matching: no second model has to be trusted
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import urllib.error
@@ -16,9 +17,9 @@ from decimal import Decimal
 from functools import lru_cache
 from http.client import HTTPException
 
-from .document import Paper
+from .document import Page, Paper
 from .search import Hit, Quote, quote_from
-from .words import CJK, LIGATURES, WORD, count_words, plain
+from .words import CJK, TO_LETTERS, WORD, count_words, plain
 
 MIN_QUOTE_WORDS = 3
 MIN_QUOTE_LETTERS = 10
@@ -26,6 +27,7 @@ MAX_CLAIMS = 8
 MODEL_CHARS = 12_000  # about 3,000 tokens. A model can read more than a person would.
 MAX_GAP_CHARS = 300  # how much a "..." in a quote may skip
 NEARBY_CHARS = 200
+PAGE_BREAK_CHARS = 1000  # how far a quote may reach on either side of a page break
 MINUS = "-\u2212\u2013"  # hyphen, minus sign, en dash
 NUMBER = re.compile(r"\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?")
 NUMBER_WORDS = {
@@ -96,7 +98,9 @@ def ask_model(
 ) -> list[Claim]:
     """Return checked claims, or an empty list if the model says the answer is not there."""
     passages = "\n\n".join(
-        f"[{i}] " + (f"(from {hit.passage.paper}) " if len(papers) > 1 else "") + hit.passage.text
+        f"[{i}] "
+        + (f"(from {hit.passage.paper}) " if len(papers) > 1 else "")
+        + hit.passage.full_text
         for i, hit in enumerate(hits, start=1)
     )
     body = {
@@ -195,7 +199,24 @@ def _locate(
                 section = page.section_at(start)
                 around = page.text[max(0, start - NEARBY_CHARS) : end + NEARBY_CHARS]
                 return Quote(paper.name, page.number, section, page.text, start, end), around
+        for page, following in itertools.pairwise(paper.pages):
+            if located := _locate_across(quote, paper.name, page, following):
+                return located
     return None
+
+
+def _locate_across(quote: str, name: str, page: Page, following: Page) -> tuple[Quote, str] | None:
+    """A quote that starts at the bottom of one page and ends at the top of the next."""
+    offset = max(0, len(page.text) - PAGE_BREAK_CHARS)
+    bottom = page.text[offset:]
+    both = f"{bottom}\n{following.text[:PAGE_BREAK_CHARS]}"
+    span = find_words(quote, both)
+    if not span or not span[0] < len(bottom) < span[1]:
+        return None
+    start, after = offset + span[0], both[len(bottom) + 1 : span[1]].replace("\n", " ")
+    around = both[max(0, span[0] - NEARBY_CHARS) : span[1] + NEARBY_CHARS]
+    section = page.section_at(start)
+    return Quote(name, page.number, section, page.text, start, len(page.text), after=after), around
 
 
 def find_words(quote: str, text: str) -> tuple[int, int] | None:
@@ -253,7 +274,7 @@ def _comparable(text: str) -> tuple[str, list[int]]:
     for i, char in enumerate(text):
         before, after = text[max(0, i - 1) : i], text[i + 1 : i + 2]
         if char.isalnum():
-            kept = char.translate(LIGATURES).casefold()
+            kept = char.translate(TO_LETTERS).casefold()
         elif char == "." and before.isdigit() and after.isdigit():
             kept = "."
         elif char in MINUS and after.isdigit() and not before.isalpha():
@@ -284,7 +305,7 @@ def to_markdown(question: str, claims: list[Claim], quotes: list[Quote]) -> str:
                 lines += [f"> {claim.quote.text}", ">", f"> {_source(claim.quote)}", ""]
     lines += ["## Sentences from the paper", ""]
     for quote in quotes:
-        lines += [f"> {quote.text}", ">", f"> {_source(quote)}", ""]
+        lines += [f"> {quote.full_text}", ">", f"> {_source(quote)}", ""]
     return "\n".join(lines)
 
 
