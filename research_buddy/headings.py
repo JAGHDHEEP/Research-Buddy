@@ -16,16 +16,21 @@ import re
 from collections import Counter
 from dataclasses import dataclass
 
+from .words import LIGATURES
+
 NAMED_HEADINGS = (
     "abstract|summary|introduction|background|related works?|preliminar(?:y|ies)|"
     "(?:materials and )?methods?|methodology|approach|model|data|datasets?|"
     "experiments?|experimental setup|experimental results|results|results and discussion|"
     "evaluation|analysis|discussion|limitations|ethical considerations|broader impacts?|"
     "conclusions?|(?:conclusions?|discussion) and future work|future work|"
-    "acknowledge?ments?|references|bibliography|works cited|literature cited|"
-    "appendix|appendices|supplementary materials?|supporting information"
+    "acknowledge?ments?|appendix|appendices|supplementary materials?|supporting information"
 )
-NAMED = re.compile(rf"(?:{NAMED_HEADINGS})", re.I)
+REFERENCES = (
+    "(?:bibliographic(?:al)? )?references?(?: and notes| cited)?|bibliography|works cited|"
+    "literature cited"
+)
+NAMED = re.compile(rf"(?:{NAMED_HEADINGS}|{REFERENCES})", re.I)
 # These are also the names of table columns, so on their own they need more evidence.
 AMBIGUOUS = re.compile(
     r"summary|methods?|approach|model|data|datasets?|experiments?|results|evaluation|analysis",
@@ -40,7 +45,7 @@ LETTER = re.compile(r"((?i:appendix)\s+)?([A-Z](?:\.\d{1,2}){0,2})[.:]?\s+(\S.*)
 CONTENTS_LINE = re.compile(
     r"(?:[\dA-Z]{1,2}(?:\.\d{1,2})*\.?\s+)?[A-Z]\S*[a-zA-Z]{2}.*\s(\d{1,3})\s*"
 )
-REFERENCE_TITLES = re.compile(r"references|bibliography|works cited|literature cited", re.I)
+REFERENCE_TITLES = re.compile(REFERENCES, re.I)
 TITLE_WORD = re.compile(r"[^\W\d_][\w’'-]{2,}")  # labels in figures often have none: "T1 T2 TN"
 YEAR = re.compile(r"\b(?:19|20)\d\d[a-z]?\b")
 BOLD = re.compile(r"bold|black|heavy|semibold|medi|cmbx|[-.]b$|tb$", re.I)
@@ -313,9 +318,10 @@ def _without_number(text: str) -> str:
 
 
 def _letters(text: str) -> str:
-    return "".join(char for char in text.casefold() if char.isalnum())
+    return "".join(char for char in text.translate(LIGATURES).casefold() if char.isalnum())
 
 
 def _tidy(title: str) -> str:
     title = _without_number(title) if ARABIC.match(title) else title
-    return re.sub(r"\s+", " ", title).strip()
+    title = re.sub(r"\s+", " ", title.translate(LIGATURES))
+    return "".join(char for char in title if char.isprintable()).strip()

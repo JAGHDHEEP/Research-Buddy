@@ -8,6 +8,7 @@ import pytest
 from research_buddy import document
 from research_buddy.document import RawPage, UnreadableFile, load
 from research_buddy.document import clean_pages as clean
+from research_buddy.words import LIGATURES
 
 
 def clean_pages(texts):
@@ -65,8 +66,8 @@ def test_every_character_knows_its_place_in_the_pdf(bert):
         assert len(page.raw_index) == len(page.text)
         for char, raw in zip(page.text, page.raw_index, strict=True):
             if not char.isspace() and char != "-":
-                there = pdfium.raw.FPDFText_GetUnicode(text_page, raw)
-                assert char in document.LETTER_PAIRS.get(there, chr(there))
+                there = chr(pdfium.raw.FPDFText_GetUnicode(text_page, raw))
+                assert char in there.translate(LIGATURES)
 
 
 def test_reads_word_files():
@@ -165,9 +166,43 @@ def test_letter_pairs_with_their_own_code():
     assert page.raw_index[page.text.index("ff")] == page.raw_index[page.text.index("ff") + 1] == 4
 
 
+def test_the_same_codes_in_other_files_are_not_letters():
+    assert text_of("it costs \x80 100 or \x82so\x91") == "it costs 100 or so"
+
+
+def test_letter_pairs_in_headings_and_split_words():
+    raw = "Abstract\nThis is speci-\n\x80c.\n1 Introduction\nText.\n2 Classi\x80cation\nMore text."
+    page = clean([RawPage(raw)])[0]
+    assert "This is specific." in page.text
+    assert page.sections[-1].title == "Classification"
+
+
 def test_text_in_figures_that_is_shifted_by_29():
     line = document.SHIFTED_LINE.fullmatch("7KLQN>)LUVW\x03,\x03QHHG\x03WR")
     assert document._shift_back(line) == "Think[First I need to"
+
+
+def test_a_shifted_line_with_an_unusual_character():
+    line = document.SHIFTED_LINE.fullmatch("7KH\x03HQG\x03\U0010ffff")
+    assert document._shift_back(line) == "The end \U0010ffff"
+
+
+def test_a_footnote_stays_out_of_the_reference_list():
+    rows = [
+        ("We collected all of our data from the", "Times", 10.0),
+        ("1 The licence allows use in research projects.", "Times", 8.0),
+        ("public archive of a newspaper.", "Times", 10.0),
+        ("References", "Times-Bold", 10.0),
+        ("Smith, A. (2019). A long title about archives.", "Times", 10.0),
+    ]
+    text, fonts = "", {}
+    for line, font, size in rows:
+        fonts[len(text)] = (font, size, True)
+        text += line + "\n"
+    page = clean([RawPage(text, fonts)])[0]
+    footnote = page.text.index("1 The licence")
+    assert page.text.index("newspaper.") < footnote < page.text.index("References")
+    assert page.section_at(footnote) == ""
 
 
 def test_the_arxiv_stamp_does_not_cut_a_sentence():

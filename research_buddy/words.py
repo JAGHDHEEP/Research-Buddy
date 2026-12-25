@@ -5,9 +5,12 @@ from __future__ import annotations
 import re
 import unicodedata
 
-# Some PDFs store "fi" and its relatives as one character.
+# Some PDFs store "fi" and its relatives as one character. Unicode has none for "tt" and "Th",
+# so these two are codes that no text can contain.
+TT, TH = "\ufdd0", "\ufdd1"
 LIGATURES = str.maketrans(
     {"ﬀ": "ff", "ﬁ": "fi", "ﬂ": "fl", "ﬃ": "ffi", "ﬄ": "ffl", "ﬅ": "st", "ﬆ": "st"}
+    | {TT: "tt", TH: "Th"}
 )
 # Chinese, Japanese and Korean are written without spaces, so there each character counts.
 CJK = "\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af"

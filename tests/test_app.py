@@ -75,8 +75,10 @@ def test_turning_pages_and_jumping_to_a_section(app):
     button(app, "›").click().run()
     assert titles(app)[-1] == "Page 6 of 16"
     contents = app.selectbox(key="section")
-    assert not any("References" in option and "13" in option for option in contents.options)
-    contents.select("Ablation Studies (page 7)").run()
+    assert [option for option in contents.options if "References" in option] == [
+        "p. 10  References"
+    ]
+    contents.select("p. 7  Ablation Studies").run()
     assert titles(app)[-1] == "Page 7 of 16"
     ask(app, "What does this paper propose?")
     assert titles(app)[-1] == "Page 1 of 16"  # a new question goes back to its own evidence

@@ -324,7 +324,7 @@ def show_paper(index: Index, evidence: list[Quote], shown: Place) -> None:
 
 def choose_section(paper: Paper) -> None:
     sections = {
-        f"{section.title} (page {page.number})": page.number
+        f"p. {page.number}  {section.title}": page.number
         for page in paper.pages
         for section in page.sections
         if section.start or section.body or page.number == 1  # else it began on an earlier page

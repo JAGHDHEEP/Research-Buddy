@@ -87,7 +87,9 @@ def test_a_contents_page_is_not_searched():
     assert not is_searchable("Contents")
 
 
-@pytest.mark.parametrize("name", ["References", "BIBLIOGRAPHY", "Works Cited"])
+@pytest.mark.parametrize(
+    "name", ["References", "BIBLIOGRAPHY", "Works Cited", "Bibliographical References"]
+)
 def test_names_of_the_reference_list(name):
     assert not is_searchable(name)
 

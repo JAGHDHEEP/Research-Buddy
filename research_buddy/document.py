@@ -21,7 +21,7 @@ from typing import NamedTuple
 from xml.etree import ElementTree
 
 from .headings import Line, body_style, find_headings
-from .words import LIGATURES
+from .words import LIGATURES, TH, TT
 
 SUPPORTED = ("pdf", "docx", "txt", "md")
 
@@ -34,8 +34,10 @@ WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 NUMBER_RUN = re.compile(r"(?:(?<!\S)[-+\u2212]?\d+(?:\.\d+)?%?(?:\s+|$)){6,}")
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 MAX_XML_BYTES = 60_000_000  # a small zip can hold a huge file
-# Some PDFs give letter pairs a code of their own. These four come from an ACM template.
-LETTER_PAIRS = LIGATURES | {0x80: "fi", 0x82: "ff", 0x8A: "tt", 0x8C: "Th"}
+# Papers made with one ACM template have control characters in place of some letter pairs.
+# Other PDFs can use the same codes for other signs, so the letters around them have to fit.
+PAIR_CODES = {"\x80": "ﬁ", "\x82": "ﬀ", "\x8a": TT, "\x8c": TH}
+PAIR_CODE = re.compile(r"\x80(?=[a-z\x82\x8a])|(?<=[A-Za-z\x80])[\x82\x8a]|\x8c(?=[a-z\x80])")
 SHIFTED_LINE = re.compile(r"[^\r\n]*\x03[^\r\n]*\x03[^\r\n]*")  # \x03 is a space, 29 too low
 ARXIV_STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s+\[[\w.-]+\]\s+\d{1,2} \w{3} \d{4}")
 MIN_FULL_LINE = 20  # characters
@@ -134,7 +136,9 @@ def _read_pdf(name: str, data: bytes) -> list[Page]:
 
 def _shift_back(line: re.Match[str]) -> str:
     """Figures often use fonts whose codes are 29 too low: "7KLQN" is "Think"."""
-    return "".join(char if char == " " else chr(ord(char) + 29) for char in line.group())
+    return "".join(
+        chr(ord(char) + 29) if char != " " and char < "b" else char for char in line.group()
+    )
 
 
 def _font(text_page, start: int, line: str) -> tuple[str, float, bool]:
@@ -179,7 +183,7 @@ def _read_docx(name: str, data: bytes) -> RawPage:
     """A .docx is a zip of XML, so the standard library is enough to read the text."""
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            if archive.getinfo("word/document.xml").file_size > MAX_XML_BYTES:
+            if any(file.file_size > MAX_XML_BYTES for file in _xml_files(archive)):
                 raise UnreadableFile(f"{name} is too large to read.")
             root = ElementTree.fromstring(archive.read("word/document.xml"))
             headings = _heading_styles(archive)
@@ -197,6 +201,11 @@ def _read_docx(name: str, data: bytes) -> RawPage:
             page.titles[len(page.text)] = text
         page.text += text + "\n\n"
     return page
+
+
+def _xml_files(archive: zipfile.ZipFile) -> list[zipfile.ZipInfo]:
+    wanted = ("word/document.xml", "word/styles.xml")
+    return [file for file in archive.infolist() if file.filename in wanted]
 
 
 def _heading_styles(archive: zipfile.ZipFile) -> set[str]:
@@ -266,8 +275,8 @@ def clean_pages(
         ]
         for lines in split
     ]
-    body_size = body_style(split)[1]
-    split = [_let_sentences_finish(lines, body_size) for lines in split]
+    body = body_style(split)
+    split = [_let_sentences_finish(lines, *body) for lines in split]
     headings = find_headings(split, bookmarks or [])
     pages = []
     current = ""
@@ -326,6 +335,7 @@ def _drop_number_runs(raw: str) -> str:
 def _lines(raw: RawPage, words: set[str]) -> list[Line]:
     # The stamp on the side of arXiv papers can be in the middle of a line, even of a word.
     text = ARXIV_STAMP.sub(lambda stamp: GONE * len(stamp.group()), raw.text)
+    text = PAIR_CODE.sub(lambda code: PAIR_CODES[code.group()], text)
     text = _drop_number_runs(_mend_split_words(text, words))
     return [
         Line(
@@ -351,7 +361,7 @@ def _repeated_lines(pages: list[list[Line]]) -> set[str]:
     return {shape for shape, count in seen.items() if count >= 3}
 
 
-def _let_sentences_finish(lines: list[Line], body_size: float) -> list[Line]:
+def _let_sentences_finish(lines: list[Line], body_font: str, body_size: float) -> list[Line]:
     """Move small print that cuts a sentence in half to the end of that stretch of text.
 
     A PDF lists its text from top to bottom, column by column. So a sentence that continues
@@ -375,7 +385,11 @@ def _let_sentences_finish(lines: list[Line], body_size: float) -> list[Line]:
                 waiting = []
             n = end
         else:
-            out.append(lines[n])
+            line = lines[n]
+            if waiting and line.font != body_font and not _continues(out[-1].text, line.text):
+                out += waiting  # this may be a heading, and the small print belongs above it
+                waiting = []
+            out.append(line)
             n += 1
     return out + waiting
 
@@ -409,7 +423,7 @@ def _append_line(chars: list[str], index: list[int], line: Line) -> None:
             if not chars or chars[-1].isspace():
                 continue
             char = " "
-        for letter in LETTER_PAIRS.get(ord(char), char):
+        for letter in char.translate(LIGATURES):
             if letter.isprintable():  # GONE is not
                 chars.append(letter)
                 index.append(offset + i)
