@@ -12,7 +12,7 @@ from __future__ import annotations
 import json
 import re
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
@@ -20,18 +20,12 @@ import numpy as np
 from .document import Paper
 from .embed import Embedder
 from .passages import Passage, split_paper
+from .words import WORD, count_words, keywords
 
 RANKER_FILE = Path(__file__).parent / "model" / "ranker.json"
-MIN_QUOTE_WORDS = 5  # shorter "sentences" are mostly labels from figures
+MIN_LABEL_WORDS = 5
 CONTEXT_CHARS = 4000  # how much text to return: the prototype's 5 chunks of 800
 
-STOPWORDS = set(
-    "a an and are as at author authors be been by can could did do does for from had has have "
-    "how i if in into is it its of on or our paper that the their them then there these they "
-    "this those to use used using was we were what when where which who whom why will with "
-    "would you your".split()
-)
-SUFFIXES = (("sses", "ss"), ("ies", "y"), ("ing", ""), ("ed", ""), ("es", "e"), ("s", ""))
 ASKS_FOR_NUMBER = re.compile(
     r"\b(how (many|much|big|large|long)|size|number|percent|score|accuracy|performance)\b", re.I
 )
@@ -53,12 +47,17 @@ ASKS_FOR_SUMMARY = re.compile(
     r" (propose|introduce|present|contribute|show|find|do)$",
     re.I,
 )
-SUMS_UP = re.compile(r"abstract|introduction|conclusion", re.I)
+SUMS_UP = re.compile(r"introduction|conclusions?|discussion|summary", re.I)
+FRONT_MATTER = re.compile(
+    r"@|arxiv:|equal contribution|corresponding author|universit(y|é|ät)|department of", re.I
+)
 AUTHORS_SAY = re.compile(
-    r"\b(we|this (paper|work)|our \w+) (\w+ )?"
-    r"(propose|introduce|present|show|find|describe|develop|demonstrate|study|contribut)",
+    r"\b(we|this (paper|work|article|study|survey|letter)|our (work|paper|method|approach|\w+)) "
+    r"(\w+ ){0,2}(propos|introduc|present|show|find|found|describ|develop|demonstrat|study|studie"
+    r"|contribut|report|investigat|explor|apply|appli|provid|observ|review|release|survey)",
     re.I,
 )
+
 
 PASSAGE_FEATURES = [
     "keywords, share of best",
@@ -87,26 +86,27 @@ class Hit:
 class Quote:
     """Words copied from a paper, with the place they came from."""
 
-    passage: Passage
+    paper: str
+    page: int  # 0 when the file has no fixed pages
+    section: str
+    page_text: str = field(repr=False)
     start: int  # offsets into the page's text
     end: int
     score: float = 1.0
 
     @property
     def text(self) -> str:
-        return self.passage.page_text[self.start : self.end].replace("\n", " ")
+        return self.page_text[self.start : self.end].replace("\n", " ")
+
+    @property
+    def place(self) -> str:
+        """For example "Page 5, Training"."""
+        return ", ".join(filter(None, [f"Page {self.page}" if self.page else "", self.section]))
 
 
-def keywords(text: str) -> list[str]:
-    return [_stem(w) for w in re.findall(r"[a-z0-9]+", text.lower()) if w not in STOPWORDS]
-
-
-def _stem(word: str) -> str:
-    """Trim common endings, so that "datasets" matches "dataset"."""
-    for suffix, replacement in SUFFIXES:
-        if word.endswith(suffix) and len(word) - len(suffix) >= 3 and not word.endswith("ss"):
-            return word[: -len(suffix)] + replacement
-    return word
+def quote_from(passage: Passage, start: int, end: int, score: float = 1.0) -> Quote:
+    p = passage
+    return Quote(p.paper, p.page, p.section, p.page_text, start, end, score)
 
 
 class BM25:
@@ -141,6 +141,7 @@ class Index:
     """All passages of the loaded papers, ready to be searched."""
 
     def __init__(self, papers: list[Paper], embedder: Embedder, ranker: dict | None = None):
+        self.papers = {paper.name: paper for paper in papers}
         self.passages = [p for paper in papers for p in split_paper(paper)]
         self.embedder = embedder
         self.ranker = ranker or json.loads(RANKER_FILE.read_text())
@@ -163,33 +164,44 @@ class Index:
 
         Search always returns *something*. This is a plain sign that it may be the wrong thing.
         """
-        words = [w for w in re.findall(r"\w+", question) if keywords(w)]
+        if ASKS_FOR_SUMMARY.search(question.strip(" ?.!")):
+            return []  # a paper that proposes something need not use the word "propose"
+        words = [w for w in WORD.findall(question) if keywords(w)]
         missing = [w for w in words if not set(keywords(w)) & self.bm25.postings.keys()]
         return missing if len(missing) * 2 >= len(words) else []
 
-    def search(self, question: str, budget: int = CONTEXT_CHARS) -> list[Hit]:
-        """The best passages, best first, up to `budget` characters in total."""
+    def search(self, question: str, budget: int = CONTEXT_CHARS, paper: str = "") -> list[Hit]:
+        """The best passages, best first, up to `budget` characters in total.
+
+        With several papers loaded, `paper` limits the search to one of them.
+        """
         if not self.passages:
             return []
         scores = _predict(self.ranker["passage"], self.passage_features(question))
         summary = bool(ASKS_FOR_SUMMARY.search(question.strip(" ?.!")))
         if summary:
-            scores = _boost(scores, [3.0 * bool(SUMS_UP.search(p.section)) for p in self.passages])
+            scores = _boost(scores, [_summary_bonus(p) for p in self.passages])
         chosen, used = [], 0
         for i in np.argsort(-scores, kind="stable"):
+            if paper and self.passages[i].paper != paper:
+                continue
             size = self.passages[i].end - self.passages[i].start
             if chosen and used + size > budget:
                 break
             chosen.append(int(i))
             used += size
+        if not chosen:
+            return []
         sentence_scores = _predict(
             self.ranker["sentence"], self.sentence_features(question, chosen, scores)
         )
         if summary:
-            texts = [s.text for i in chosen for s in self.passages[i].sentences]
-            sentence_scores = _boost(
-                sentence_scores, [2.0 * bool(AUTHORS_SAY.search(t)) for t in texts]
-            )
+            bonus = [
+                2.0 * bool(AUTHORS_SAY.search(s.text)) + _summary_bonus(self.passages[i]) / 4
+                for i in chosen
+                for s in self.passages[i].sentences
+            ]
+            sentence_scores = _boost(sentence_scores, bonus)
         hits, at = [], 0
         for i in chosen:
             count = len(self.passages[i].sentences)
@@ -251,13 +263,26 @@ class Index:
 def best_quotes(hits: list[Hit], count: int = 3) -> list[Quote]:
     """The sentences most likely to hold the answer, best first."""
     quotes = [
-        Quote(hit.passage, sentence.start, sentence.end, score)
+        quote_from(hit.passage, sentence.start, sentence.end, score)
         for hit in hits
         for sentence, score in zip(hit.passage.sentences, hit.sentence_scores, strict=True)
-        if len(sentence.text.split()) >= MIN_QUOTE_WORDS
+        if _is_readable(sentence.text)
     ]
     unique = {quote.text: quote for quote in sorted(quotes, key=lambda quote: quote.score)}
     return sorted(unique.values(), key=lambda quote: -quote.score)[:count]
+
+
+def _is_readable(text: str) -> bool:
+    """Leave out the labels of figures: a few words without a full stop."""
+    return count_words(text) >= MIN_LABEL_WORDS or text.endswith((".", "!", "?", "。"))
+
+
+def _summary_bonus(passage: Passage) -> float:
+    if FRONT_MATTER.search(passage.text):
+        return -3.0
+    if re.match("abstract", passage.section, re.I) or (passage.page <= 1 and not passage.section):
+        return 6.0  # some journals print the abstract without a heading
+    return 3.0 * bool(SUMS_UP.search(passage.section))
 
 
 def _count_numbers(text: str) -> float:

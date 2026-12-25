@@ -5,17 +5,27 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-from .document import Paper, is_reference_section
+from .document import Paper, Section
+from .headings import is_searchable
+from .words import count_words
 
 TARGET_CHARS = 400
+MAX_SENTENCE_CHARS = 600  # longer "sentences" are tables and lists of names
+SHORT_WORDS = 4
 
-# A full stop after one of these does not end the sentence.
+# A full stop after one of these does not end the sentence. Neither does the one in "2.1. Data".
 ABBREVIATION = re.compile(
-    r"(?:\b(?:al|e\.g|i\.e|etc|cf|vs|fig|figs|eq|eqs|sec|sect|tab|no|resp|approx|dr|prof|mr|ms|mrs)"
-    r"|\b[A-Z])\.$",
+    r"(?:\b(?:al|e\.g|i\.e|etc|cf|vs|esp|figs?|eqs?|secs?|sect|tab|refs?|resp|approx|dr|prof|mr|ms"
+    r"|mrs|st|vol|pp|w\.r\.t|i\.i\.d)|\b[A-Z]|^\s*\d+(?:\.\d+)*)\.$",
     re.I,
 )
-BOUNDARY = re.compile(r"(?<=[.!?])[\"”’)\]]*\s+(?=[\"“‘(\[]?[A-Z0-9])|\s*[•▪‣]\s*|\n+")
+BOUNDARY = re.compile(
+    r"(?<=[.!?])[\"”’)\]]*[^\S\n]+(?=\S)"  # the end of a sentence
+    r"|(?<=[。！？])"
+    r"|\s*[•▪‣]\s*|\s*\n\s*"  # a bullet or a new line
+)
+CLOSERS = '"”’)]'
+OPENERS = '"“‘(['
 
 
 @dataclass(frozen=True)
@@ -47,50 +57,86 @@ class Passage:
 
 
 def split_sentences(text: str, base: int = 0) -> list[Sentence]:
-    sentences: list[Sentence] = []
+    """Cut text into sentences. `base` is where `text` starts on its page."""
+    spans: list[tuple[int, int]] = []
+    paragraph = 0  # how many of the spans belong to finished paragraphs
     start = 0
     for boundary in [*BOUNDARY.finditer(text), None]:
         end = boundary.start() if boundary else len(text)
-        piece = text[start:end]
-        if (
-            boundary
-            and boundary.group().isspace()
-            and "\n" not in boundary.group()
-            and ABBREVIATION.search(piece)
-        ):
+        if boundary and _is_false_end(text, start, boundary):
             continue
-        # Closing quotes and brackets belong to the sentence they close.
-        if boundary:
-            end += len(boundary.group()) - len(boundary.group().lstrip('"”’)]'))
-        stripped = text[start:end].strip()
-        if stripped:
-            at = base + start + text[start:end].index(stripped)
-            sentences.append(Sentence(stripped, at, at + len(stripped)))
+        if boundary:  # closing quotes and brackets belong to the sentence they close
+            end += len(boundary.group()) - len(boundary.group().lstrip(CLOSERS))
+        piece = text[start:end]
+        if piece.strip():
+            start += len(piece) - len(piece.lstrip())
+            spans += _cut_if_huge(text, start, start + len(piece.strip()))
+        if not boundary or "\n" in boundary.group() or boundary.group().strip(CLOSERS + " "):
+            spans[paragraph:] = _join_short(text, spans[paragraph:])
+            paragraph = len(spans)
         start = boundary.end() if boundary else end
-    return sentences
+    return [Sentence(text[a:b], base + a, base + b) for a, b in spans]
+
+
+def _is_false_end(text: str, start: int, boundary: re.Match[str]) -> bool:
+    """Is this full stop part of an abbreviation, or followed by a lower-case letter?"""
+    if text[max(0, boundary.start() - 1)] not in ".!?" or "\n" in boundary.group():
+        return False
+    if boundary.group().strip(CLOSERS + " "):  # a bullet
+        return False
+    following = text[boundary.end() :].lstrip(OPENERS)[:1]
+    return following.islower() or bool(ABBREVIATION.search(text[start : boundary.start()]))
+
+
+def _join_short(text: str, spans: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    """ "We used Adam." says little on its own, so keep it with the sentence after it."""
+    joined: list[tuple[int, int]] = []
+    for i, (start, end) in enumerate(spans):
+        is_last = i == len(spans) - 1
+        if joined and (_is_short(text, *joined[-1]) or (is_last and _is_short(text, start, end))):
+            joined[-1] = (joined[-1][0], end)
+        else:
+            joined.append((start, end))
+    return joined
+
+
+def _is_short(text: str, start: int, end: int) -> bool:
+    return count_words(text[start:end]) < SHORT_WORDS
+
+
+def _cut_if_huge(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    spans = []
+    while end - start > MAX_SENTENCE_CHARS:
+        window = text[start : start + MAX_SENTENCE_CHARS]
+        at = max(window.rfind("; "), window.rfind(", "))
+        if at < MAX_SENTENCE_CHARS // 2:
+            at = window.rfind(" ")
+        cut = start + (at + 1 if at > 0 else MAX_SENTENCE_CHARS)
+        spans.append((start, cut - (text[cut - 1] == " ")))
+        start = cut + (text[cut : cut + 1] == " ")
+    return [*spans, (start, end)]
 
 
 def split_paper(paper: Paper, target: int = TARGET_CHARS) -> list[Passage]:
     """Group sentences into passages that never cross a page or a section.
 
-    The reference list is left out: it matches many questions by keyword and answers none
-    of them. There is no overlap between passages because it lowered the evaluation score:
-    the repeated text uses up room that another passage could have had.
+    The reference list is left out. There is no overlap between passages because it lowered
+    the evaluation score: repeated text uses up room that another passage could have had.
     """
     passages: list[Passage] = []
     for page in paper.pages:
         sections = page.sections
-        if not sections or sections[0][0] > 0:
-            sections = [(0, ""), *sections]
-        ends = [start for start, _ in sections[1:]] + [len(page.text)]
-        for (start, title), end in zip(sections, ends, strict=True):
-            if is_reference_section(title):
+        if not sections or sections[0].start > 0:
+            sections = [Section("", 0, 0), *sections]
+        ends = [section.start for section in sections[1:]] + [len(page.text)]
+        for section, end in zip(sections, ends, strict=True):
+            if not is_searchable(section.title):
                 continue
-            sentences = split_sentences(page.text[start:end], base=start)
-            if sentences and sentences[0].text.endswith(title) and title:
-                sentences = sentences[1:]  # the heading itself, e.g. "3.1 Data"
+            sentences = split_sentences(page.text[section.body : end], base=section.body)
             for group in _group(sentences, target):
-                passages.append(Passage(paper.name, page.number, title, tuple(group), page.text))
+                passages.append(
+                    Passage(paper.name, page.number, section.title, tuple(group), page.text)
+                )
     return passages
 
 

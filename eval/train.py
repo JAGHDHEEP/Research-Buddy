@@ -15,7 +15,14 @@ from sklearn.linear_model import LogisticRegression
 from sklearn.preprocessing import StandardScaler
 
 from research_buddy.embed import Embedder
-from research_buddy.search import PASSAGE_FEATURES, RANKER_FILE, SENTENCE_FEATURES, Index, _predict
+from research_buddy.search import (
+    CONTEXT_CHARS,
+    PASSAGE_FEATURES,
+    RANKER_FILE,
+    SENTENCE_FEATURES,
+    Index,
+    _predict,
+)
 
 from .metrics import coverage, take
 from .qasper import load_split
@@ -59,7 +66,7 @@ def main() -> None:
         spans = [(p.page, p.start, p.end) for p in index.passages]
         for question in questions:
             scores = _predict(passage_model, index.passage_features(question.text))
-            picked = set(take(np.argsort(-scores, kind="stable"), spans, budget=4000))
+            picked = set(take(np.argsort(-scores, kind="stable"), spans, budget=CONTEXT_CHARS))
             chosen = [i for i, span in enumerate(spans) if span in picked]
             rows.append(index.sentence_features(question.text, chosen, scores))
             labels.append(

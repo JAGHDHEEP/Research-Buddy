@@ -15,11 +15,12 @@ from pathlib import Path
 
 import numpy as np
 
+from research_buddy.answer import MODEL_CHARS
 from research_buddy.embed import Embedder
-from research_buddy.search import CONTEXT_CHARS, Index, Quote, best_quotes
+from research_buddy.search import CONTEXT_CHARS, Index, Quote, best_quotes, quote_from
 
 from .baseline import split_with_offsets
-from .metrics import bootstrap, coverage, take
+from .metrics import coverage, show, summarise, take
 from .qasper import Example, Span, load_split
 from .train import is_evidence
 
@@ -31,6 +32,7 @@ PROTOTYPE_BGE = "Prototype's method with a transformer (bge-small)"
 KEYWORDS = "Keywords only (BM25)"
 HYBRID = "Keywords + embeddings, equal weight"
 OURS = "Research Buddy: trained ranker"
+OURS_FOR_MODEL = "Research Buddy, 12,000 characters (what an AI model gets)"
 
 
 def standardise(values: np.ndarray) -> np.ndarray:
@@ -66,12 +68,16 @@ def evaluate(example: Example, embedder: Embedder, transformer=None) -> list[dic
             HYBRID: take(order(standardise(keywords) + standardise(meaning)), spans, CONTEXT_CHARS),
             OURS: [(h.passage.page, h.passage.start, h.passage.end) for h in hits],
         }
+        longer = index.search(question.text, MODEL_CHARS)
+        found[OURS_FOR_MODEL] = [(h.passage.page, h.passage.start, h.passage.end) for h in longer]
         if transformer:
             query = transformer.embed_query(question.text)
             found[PROTOTYPE_BGE] = take(order(old_transformer @ query), old_spans, CONTEXT_CHARS)
         row = {name: coverage(chosen, question.gold) for name, chosen in found.items()}
 
-        sentences = [Quote(h.passage, s.start, s.end) for h in hits for s in h.passage.sentences]
+        sentences = [
+            quote_from(h.passage, s.start, s.end) for h in hits for s in h.passage.sentences
+        ]
         by_meaning = order(embedder.embed([s.text for s in sentences]) @ vector)
         row["top3_meaning"] = any_evidence([sentences[i] for i in by_meaning[:3]], question.gold)
         row["top3_ours"] = any_evidence(best_quotes(hits, 3), question.gold)
@@ -84,16 +90,7 @@ def order(scores: np.ndarray) -> np.ndarray:
 
 
 def any_evidence(quotes: list[Quote], gold: list[list[Span]]) -> float:
-    return float(any(is_evidence((q.passage.page, q.start, q.end), gold) for q in quotes))
-
-
-def summarise(rows: list[dict]) -> dict:
-    out = {}
-    for name in rows[0]:
-        values = np.array([row[name] for row in rows])
-        low, high = bootstrap(values)
-        out[name] = {"mean": round(float(values.mean()), 3), "ci": [round(low, 3), round(high, 3)]}
-    return out
+    return float(any(is_evidence((q.page, q.start, q.end), gold) for q in quotes))
 
 
 class Transformer:
@@ -134,29 +131,29 @@ def main() -> None:
     embedder = Embedder()
     transformer = Transformer(args.transformer) if args.transformer else None
     examples = load_split(args.split)
-    rows = [row for ex in examples for row in evaluate(ex, embedder, transformer)]
-    summary = summarise(rows)
+    rows, papers = [], []
+    for example in examples:
+        new = evaluate(example, embedder, transformer)
+        rows += new
+        papers += [example.paper.name] * len(new)
+    scores = {name: summarise([row[name] for row in rows], papers) for name in rows[0]}
+    baseline = PROTOTYPE_BGE if transformer else PROTOTYPE
+    gain = summarise([row[OURS] - row[baseline] for row in rows], papers)
 
-    print(f"QASPER {args.split}: {len(rows)} questions about {len(examples)} papers\n")
+    print(f"QASPER {args.split}: {len(rows)} questions about {len(set(papers))} papers\n")
     print("Evidence found in 4,000 characters")
-    for name, value in summary.items():
+    for name, result in scores.items():
         if not name.startswith("top3"):
-            print(f"  {value['mean']:.1%}  [{value['ci'][0]:.1%}, {value['ci'][1]:.1%}]  {name}")
+            show(name, result)
     print("A top-3 sentence is evidence")
-    print(f"  {summary['top3_meaning']['mean']:.1%}  Most similar sentences")
-    print(f"  {summary['top3_ours']['mean']:.1%}  Research Buddy: trained ranker")
-    gain = np.array([row[OURS] - row[PROTOTYPE_BGE if transformer else PROTOTYPE] for row in rows])
-    low, high = bootstrap(gain)
-    points = f"{gain.mean() * 100:+.1f} points [{low * 100:+.1f}, {high * 100:+.1f}]"
-    print(f"Gain over the prototype's method: {points}")
+    show("Most similar sentences", scores["top3_meaning"])
+    show(OURS, scores["top3_ours"])
+    print("Gain over the prototype's method, in points")
+    show(f"compared with: {baseline}", gain)
 
     if args.save:
-        result = {"split": args.split, "questions": len(rows), "papers": len(examples)}
-        result["gain"] = {
-            "mean": round(float(gain.mean()), 3),
-            "ci": [round(low, 3), round(high, 3)],
-        }
-        RESULTS.write_text(json.dumps(result | {"scores": summary}, indent=1) + "\n")
+        result = {"split": args.split, "questions": len(rows), "papers": len(set(papers))}
+        RESULTS.write_text(json.dumps(result | {"gain": gain, "scores": scores}, indent=1) + "\n")
 
 
 if __name__ == "__main__":

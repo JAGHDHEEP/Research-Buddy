@@ -1,10 +1,17 @@
 import io
 import zipfile
+from pathlib import Path
 
 import pypdfium2 as pdfium
 import pytest
 
-from research_buddy.document import UnreadableFile, clean_pages, load
+from research_buddy import document
+from research_buddy.document import RawPage, UnreadableFile, load
+from research_buddy.document import clean_pages as clean
+
+
+def clean_pages(texts):
+    return clean([RawPage(text) for text in texts])
 
 
 def text_of(raw):
@@ -34,12 +41,12 @@ def test_numbered_headings_must_follow_on():
     page = clean_pages(
         ["1 Introduction\nText.\n1.1 Data\nText.\n7 Layers\nText.\n2 Method\nText."]
     )[0]
-    assert [title for _, title in page.sections] == ["Introduction", "Data", "Method"]
+    assert [section.title for section in page.sections] == ["Introduction", "Data", "Method"]
 
 
 def test_sections_carry_over_to_the_next_page():
     pages = clean_pages(["References\n[1] A paper.", "[2] Another paper."])
-    assert pages[1].sections == [(0, "References")]
+    assert pages[1].sections[0].title == "References"
 
 
 def test_chart_numbers_are_dropped():
@@ -58,7 +65,8 @@ def test_every_character_knows_its_place_in_the_pdf(bert):
         assert len(page.raw_index) == len(page.text)
         for char, raw in zip(page.text, page.raw_index, strict=True):
             if not char.isspace() and char != "-":
-                assert chr(pdfium.raw.FPDFText_GetUnicode(text_page, raw)) == char
+                there = pdfium.raw.FPDFText_GetUnicode(text_page, raw)
+                assert char in document.LETTER_PAIRS.get(there, chr(there))
 
 
 def test_reads_word_files():
@@ -69,10 +77,125 @@ def test_reads_word_files():
         archive.writestr("word/document.xml", f'<w:document xmlns:w="{w}">{body}</w:document>')
     page = load("a.docx", file.getvalue()).pages[0]
     assert page.text == "Results\nIt works."
-    assert page.sections == [(0, "Results")]
+    assert [section.title for section in page.sections] == ["Results"]
 
 
 @pytest.mark.parametrize("name", ["a.pdf", "a.docx", "a.txt", "a.xlsx"])
 def test_unusable_files_are_named_in_the_message(name):
     with pytest.raises(UnreadableFile, match=name):
         load(name, b"" if name == "a.txt" else b"junk")
+
+
+W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+
+
+def word_file(body, styles=""):
+    file = io.BytesIO()
+    with zipfile.ZipFile(file, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/document.xml", f'<w:document xmlns:w="{W}">{body}</w:document>')
+        if styles:
+            archive.writestr("word/styles.xml", f'<w:styles xmlns:w="{W}">{styles}</w:styles>')
+    return file.getvalue()
+
+
+def test_word_headings_tabs_and_text_boxes():
+    # Style ids are translated. This one is from a German copy of Word.
+    styles = '<w:style w:styleId="berschrift1"><w:name w:val="heading 1"/></w:style>'
+    body = (
+        '<w:p><w:pPr><w:pStyle w:val="berschrift1"/></w:pPr>'
+        "<w:r><w:t>Our Findings</w:t></w:r></w:p>"
+        "<w:p><w:r><w:t>one</w:t><w:tab/><w:t>two</w:t><w:br/><w:t>three</w:t></w:r>"
+        "<w:r><w:p><w:r><w:t>In a box.</w:t></w:r></w:p></w:r></w:p>"
+    )
+    page = load("a.docx", word_file(body, styles)).pages[0]
+    assert page.text == "Our Findings\none two three\nIn a box."
+    assert [section.title for section in page.sections] == ["Our Findings"]
+    assert page.number == 0  # Word files have no fixed pages
+
+
+def test_a_word_file_that_unpacks_to_something_huge_is_refused(monkeypatch):
+    monkeypatch.setattr(document, "MAX_XML_BYTES", 1000)
+    with pytest.raises(UnreadableFile, match="too large"):
+        load("bomb.docx", word_file("<w:p/>" * 1000))
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "cp1252"])
+def test_text_files_from_any_program(encoding):
+    assert load("a.txt", "Café – naïve".encode(encoding)).pages[0].text == "Café – naïve"
+
+
+def test_markdown_headings_and_lists():
+    page = load("a.md", b"# My Study\nSome text.\n\n## Data ##\n- first\n- second").pages[0]
+    assert [section.title for section in page.sections] == ["My Study", "Data"]
+    assert "#" not in page.text
+    assert "• first • second" in page.text
+
+
+def test_one_broken_page_does_not_cost_the_others(monkeypatch):
+    original = pdfium.PdfPage.get_textpage
+    calls = []
+
+    def sometimes(page):
+        calls.append(page)
+        if len(calls) == 2:
+            raise pdfium.PdfiumError("broken page")
+        return original(page)
+
+    monkeypatch.setattr(pdfium.PdfPage, "get_textpage", sometimes)
+    data = (Path(__file__).parent.parent / "sample" / "bert.pdf").read_bytes()
+    pages = load("bert.pdf", data).pages
+    assert len(pages) == 16
+    assert pages[1].text == ""
+    assert len(pages[2].text) > 2000
+
+
+def test_captions_do_not_run_into_the_text():
+    text = "Figure 1: How it all works\nThe rate is computed as d\n-0.5\ntimes the number of steps."
+    sizes = {0: 9.0, 27: 10.0, 53: 7.0, 58: 10.0}
+    fonts = {start: ("Times", size, True) for start, size in sizes.items()}
+    assert clean([RawPage(text, fonts)])[0].text == (
+        "Figure 1: How it all works\nThe rate is computed as d -0.5 times the number of steps."
+    )
+
+
+def test_letter_pairs_with_their_own_code():
+    """These letters used to vanish, so "different" became "di erent"."""
+    page = clean([RawPage("a di\x82erent pa\x8aern, \x8ce ﬁrst")], keep_index=True)[0]
+    assert page.text == "a different pattern, The first"
+    assert page.raw_index[page.text.index("ff")] == page.raw_index[page.text.index("ff") + 1] == 4
+
+
+def test_text_in_figures_that_is_shifted_by_29():
+    line = document.SHIFTED_LINE.fullmatch("7KLQN>)LUVW\x03,\x03QHHG\x03WR")
+    assert document._shift_back(line) == "Think[First I need to"
+
+
+def test_the_arxiv_stamp_does_not_cut_a_sentence():
+    raw = "The model gives\narXiv:1809.04267v1 [cs.CL] 12 Sep 2018\neach answer a score."
+    assert text_of(raw) == "The model gives each answer a score."
+    glued = "with its rich mor\x02arXiv:1909.03135v1 [cs.CL] 6 Sep 2019\r\nphology and more"
+    assert text_of(glued) == "with its rich morphology and more"
+
+
+def test_a_footnote_does_not_cut_a_sentence_in_half():
+    lines = [
+        ("We collected all of our data from the", 10.0),
+        ("1 The licence allows use in research projects.", 8.0),
+        ("public archive of a newspaper. It has", 10.0),
+        ("many articles.", 10.0),
+    ]
+    text, fonts = "", {}
+    for line, size in lines:
+        fonts[len(text)] = ("Times", size, True)
+        text += line + "\n"
+    page = clean([RawPage(text, fonts)], keep_index=True)[0]
+    assert page.text == (
+        "We collected all of our data from the public archive of a newspaper. It has many articles."
+        "\n1 The licence allows use in research projects."
+    )
+    # Highlights still know where each letter is in the file.
+    assert all(
+        text[at] == char
+        for char, at in zip(page.text, page.raw_index, strict=True)
+        if char.isalnum()
+    )

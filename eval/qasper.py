@@ -13,7 +13,7 @@ import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 
-from research_buddy.document import Page, Paper
+from research_buddy.document import Page, Paper, Section
 
 CACHE = Path(__file__).parent / ".cache"
 BASE = "https://qasper-dataset.s3.us-west-2.amazonaws.com/"
@@ -30,7 +30,6 @@ Span = tuple[int, int, int]  # page number, start, end
 class Question:
     text: str
     gold: list[list[Span]]  # one list of evidence spans per annotator who found some
-    unanswerable: bool  # every annotator said the paper does not answer it
 
 
 @dataclass
@@ -40,6 +39,10 @@ class Example:
 
 
 def load_split(split: str) -> list[Example]:
+    return [_example(paper_id, entry) for paper_id, entry in load_raw(split).items()]
+
+
+def load_raw(split: str) -> dict[str, dict]:
     archive, member = ARCHIVES[split]
     path = CACHE / member
     if not path.exists():
@@ -48,8 +51,7 @@ def load_split(split: str) -> list[Example]:
             data = response.read()
         with tarfile.open(fileobj=io.BytesIO(data)) as tar:
             path.write_bytes(tar.extractfile(member).read())
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    return [_example(paper_id, entry) for paper_id, entry in raw.items()]
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def _example(paper_id: str, entry: dict) -> Example:
@@ -60,15 +62,13 @@ def _example(paper_id: str, entry: dict) -> Example:
     for number, (name, paragraphs) in enumerate(sections, start=1):
         title = name.split(" ::: ")[-1]
         text = "\n".join(p.replace("\n", " ") for p in paragraphs)
-        pages.append(Page(number, text, [(0, title)]))
+        pages.append(Page(number, text, [Section(title, 0, 0)]))
     paper = Paper(paper_id, pages)
     questions = []
     for qa in entry["qas"]:
         answers = [a["answer"] for a in qa["answers"]]
         gold = [spans for a in answers if (spans := _locate(a, pages))]
-        questions.append(
-            Question(qa["question"].strip(), gold, all(a["unanswerable"] for a in answers))
-        )
+        questions.append(Question(qa["question"].strip(), gold))
     return Example(paper, questions)
 
 

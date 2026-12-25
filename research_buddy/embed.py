@@ -9,14 +9,15 @@ same code runs on a laptop and inside a browser tab.
 from __future__ import annotations
 
 import re
-import unicodedata
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
 
+from .words import CJK, plain
+
 MODEL_FILE = Path(__file__).parent / "model" / "embeddings.npz"
-WORD = re.compile(r"\w+|[^\w\s]")
+WORD = re.compile(rf"[{CJK}]|(?:(?![{CJK}])\w)+|[^\w\s]")
 
 
 class Embedder:
@@ -36,12 +37,13 @@ class Embedder:
         return out / np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
 
     def tokenize(self, text: str) -> list[int]:
-        text = unicodedata.normalize("NFD", text.lower())
-        text = "".join(c for c in text if unicodedata.category(c) != "Mn")
-        return [i for word in WORD.findall(text.replace("_", " _ ")) for i in self._pieces(word)]
+        words = WORD.findall(plain(text).replace("_", " _ "))
+        return [i for word in words for i in self._pieces(word)]
 
     def _split_word(self, word: str) -> tuple[int, ...]:
         """WordPiece: take the longest known prefix, then continue with the rest."""
+        if len(word) > 100:
+            return ()  # not a word, and slow to take apart
         ids, start = [], 0
         while start < len(word):
             for end in range(len(word), start, -1):

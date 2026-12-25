@@ -12,6 +12,7 @@ if TYPE_CHECKING:
     from PIL.Image import Image
 
 HIGHLIGHT = (255, 214, 64)
+MAX_HEIGHT = 4000  # pixels, so that a poster or a very long page cannot use up the memory
 Box = tuple[float, float, float, float]  # left, top, right, bottom in pixels
 
 
@@ -25,7 +26,8 @@ def page_image(
     pdf = pdfium.PdfDocument(paper.pdf)
     try:
         page = pdf[number - 1]
-        image = page.render(scale=width / page.get_width()).to_pil().convert("RGB")
+        scale = min(width / page.get_width(), MAX_HEIGHT / page.get_height())
+        image = page.render(scale=scale).to_pil().convert("RGB")
         marks = Image.new("RGB", image.size, "white")
         draw = ImageDraw.Draw(marks)
         boxes = [

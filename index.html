@@ -8,7 +8,17 @@
       name="description"
       content="Ask a research paper a question and get the exact sentences, highlighted on the exact page."
     />
-    <link rel="icon" href="iconn.png" />
+    <meta property="og:title" content="Research Buddy" />
+    <meta
+      property="og:description"
+      content="Ask a research paper a question and get the exact sentences, highlighted on the exact page."
+    />
+    <meta
+      property="og:image"
+      content="https://jaghdheep.github.io/research-buddy-v2/docs/screenshot.png"
+    />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="icon" href="icon.png" />
     <link
       rel="stylesheet"
       href="https://cdn.jsdelivr.net/npm/@stlite/browser@1.14.0/build/stlite.css"
@@ -22,15 +32,17 @@
       }
       #loading h1 { margin: 0; font-size: 2rem; letter-spacing: -0.02em; }
       #loading p { margin: 0; max-width: 34rem; }
+      #loading button { justify-self: center; font: inherit; padding: 0.4rem 1rem; }
     </style>
   </head>
   <body>
     <div id="loading" role="status">
       <h1>Research Buddy</h1>
       <p id="message">
-        Starting Python inside your browser. The first visit takes a little while, and later ones are
-        quicker. Your papers stay on this device.
+        Starting Python inside your browser. This takes about 15 seconds on a fast connection. Your
+        papers stay on this device.
       </p>
+      <button id="reload" type="button" hidden>Reload</button>
       <noscript>This page needs JavaScript to run.</noscript>
     </div>
     <div id="root"></div>
@@ -47,9 +59,11 @@
         "research_buddy/answer.py",
         "research_buddy/document.py",
         "research_buddy/embed.py",
+        "research_buddy/headings.py",
         "research_buddy/passages.py",
         "research_buddy/search.py",
         "research_buddy/view.py",
+        "research_buddy/words.py",
         "research_buddy/model/embeddings.npz",
         "research_buddy/model/ranker.json",
         "sample/bert.pdf",
@@ -57,13 +71,31 @@
       ];
       const root = document.getElementById("root");
       const loading = document.getElementById("loading");
+      const reload = document.getElementById("reload");
+      reload.addEventListener("click", () => location.reload());
 
-      // Hide the loading screen when the app has drawn its title.
+      const say = (text) => {
+        document.getElementById("message").textContent = text;
+        reload.hidden = false;
+      };
+      const fail = (error) => {
+        console.error(error);
+        say("The app could not start. Check your connection, then reload the page.");
+      };
+      const slow = setTimeout(
+        () => say("This is taking longer than usual. You can keep waiting, or reload the page."),
+        60_000,
+      );
+
+      // The loading screen goes when the app has drawn its title. stlite reports a failed
+      // start only inside its own page, behind the loading screen, so look for that as well.
       const watcher = new MutationObserver(() => {
-        if (root.querySelector("h1")) {
-          loading.remove();
-          watcher.disconnect();
-        }
+        const failed = /Error during booting up|Failed to/i.test(root.textContent);
+        if (!failed && !root.querySelector("h1")) return;
+        clearTimeout(slow);
+        watcher.disconnect();
+        if (failed) fail(root.textContent);
+        else loading.remove();
       });
       watcher.observe(root, { childList: true, subtree: true });
 
@@ -82,9 +114,8 @@
           root,
         );
       } catch (error) {
-        console.error(error);
-        document.getElementById("message").textContent =
-          "Could not load the app. Check your connection and reload the page.";
+        clearTimeout(slow);
+        fail(error);
       }
     </script>
   </body>

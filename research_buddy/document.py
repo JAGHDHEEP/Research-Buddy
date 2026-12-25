@@ -8,33 +8,37 @@ character list.
 
 from __future__ import annotations
 
+import codecs
+import ctypes
 import io
 import re
 import zipfile
+import zlib
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass, field
+from typing import NamedTuple
 from xml.etree import ElementTree
+
+from .headings import Line, body_style, find_headings
+from .words import LIGATURES
 
 SUPPORTED = ("pdf", "docx", "txt", "md")
 
-# Headings that start a new section even without a number in front of them.
-NAMED_HEADINGS = (
-    "abstract|introduction|background|related work|method|methods|methodology|approach|"
-    "model|data|dataset|datasets|experiments|experimental setup|results|evaluation|analysis|"
-    "discussion|limitations|ethical considerations|conclusion|conclusions|"
-    "conclusion and future work|future work|acknowledgements|acknowledgments|"
-    "references|bibliography|appendix"
-)
-NAMED = re.compile(rf"^(?:{NAMED_HEADINGS})$", re.I)
-NUMBERED = re.compile(r"^(\d{1,2}(?:\.\d{1,2}){0,2})\.?\s+([A-Z][^.!?]{2,70})$")
-APPENDIX = re.compile(r"^([A-Z](?:\.\d{1,2}){0,2})\.?\s+([A-Z][a-z][^.!?]{2,60})$")
 # PDFs mark a word split across two lines with a hyphen or an invisible stand-in for one.
 SPLIT_WORD = re.compile(
-    r"([A-Za-z-]*[A-Za-z])((?:-|\u00ad)\r?\n|[\x02\ufffe](?:\r?\n)?)([A-Za-z]+)"
+    r"((?:[^\W\d_]|-)*[^\W\d_])((?:-|\u00ad)\0*\r?\n|[\x02\ufffe]\0*(?:\r?\n)?)([^\W\d_]+)"
 )
-WORD = re.compile(r"[a-z]+(?:-[a-z]+)*")
+WORD = re.compile(r"[^\W\d_]+(?:-[^\W\d_]+)*")
 # Axis labels and table cells come out of a PDF as long runs of bare numbers.
 NUMBER_RUN = re.compile(r"(?:(?<!\S)[-+\u2212]?\d+(?:\.\d+)?%?(?:\s+|$)){6,}")
+W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+MAX_XML_BYTES = 60_000_000  # a small zip can hold a huge file
+# Some PDFs give letter pairs a code of their own. These four come from an ACM template.
+LETTER_PAIRS = LIGATURES | {0x80: "fi", 0x82: "ff", 0x8A: "tt", 0x8C: "Th"}
+SHIFTED_LINE = re.compile(r"[^\r\n]*\x03[^\r\n]*\x03[^\r\n]*")  # \x03 is a space, 29 too low
+ARXIV_STAMP = re.compile(r"arXiv:\d{4}\.\d{4,5}v\d+\s+\[[\w.-]+\]\s+\d{1,2} \w{3} \d{4}")
+MIN_FULL_LINE = 20  # characters
 GONE = "\0"  # takes the place of a removed character, so that offsets stay the same
 
 
@@ -42,12 +46,23 @@ class UnreadableFile(ValueError):
     """The file cannot be used. The message is written for the person who uploaded it."""
 
 
+class Section(NamedTuple):
+    """Offsets are positions in the page's text."""
+
+    title: str
+    start: int  # where the heading starts
+    body: int  # where the text under the heading starts
+
+
 @dataclass
 class Page:
-    number: int
+    number: int  # 0 when the file has no fixed pages
     text: str
-    sections: list[tuple[int, str]] = field(default_factory=list)  # (start offset, title)
+    sections: list[Section] = field(default_factory=list)
     raw_index: list[int] = field(default_factory=list)  # empty unless this came from a PDF
+
+    def section_at(self, offset: int) -> str:
+        return next((s.title for s in reversed(self.sections) if s.start <= offset), "")
 
 
 @dataclass
@@ -65,14 +80,25 @@ def load(name: str, data: bytes) -> Paper:
     elif kind == "docx":
         paper = Paper(name, clean_pages([_read_docx(name, data)]))
     elif kind in ("txt", "md"):
-        paper = Paper(name, clean_pages([data.decode("utf-8", errors="replace")]))
+        paper = Paper(name, clean_pages([_read_text(name, data, is_markdown=kind == "md")]))
     else:
         raise UnreadableFile(f"{name}: only {', '.join(SUPPORTED)} files are supported.")
     if not any(page.text for page in paper.pages):
         raise UnreadableFile(
             f"{name} has no text in it. If it is a scan, run it through an OCR tool first."
         )
+    if not paper.pdf:
+        paper.pages[0].number = 0  # Word and text files have no fixed pages to point at
     return paper
+
+
+@dataclass
+class RawPage:
+    """What a file says, before cleaning. The dictionaries are keyed by where a line starts."""
+
+    text: str
+    fonts: dict[int, tuple[str, float, bool]] = field(default_factory=dict)
+    titles: dict[int, str] = field(default_factory=dict)
 
 
 def _read_pdf(name: str, data: bytes) -> list[Page]:
@@ -84,59 +110,192 @@ def _read_pdf(name: str, data: bytes) -> list[Page]:
         raise UnreadableFile(f"{name} is damaged or password protected.") from error
     try:
         raw_pages = []
-        for page in pdf:
-            text_page = page.get_textpage()
+        for number in range(len(pdf)):
+            try:
+                text_page = pdf[number].get_textpage()
+            except pdfium.PdfiumError:  # one broken page should not cost the other pages
+                raw_pages.append(RawPage(""))
+                continue
             # Read one character at a time. get_text_range() is simpler but drops a character
             # on some pages, and then every highlight after it would be in the wrong place.
-            raw_pages.append(
-                "".join(
-                    chr(pdfium.raw.FPDFText_GetUnicode(text_page, i))
-                    for i in range(text_page.count_chars())
-                )
-            )
-        return clean_pages(raw_pages, keep_index=True)
+            get = pdfium.raw.FPDFText_GetUnicode
+            text = "".join(chr(get(text_page, i)) for i in range(text_page.count_chars()))
+            text = SHIFTED_LINE.sub(_shift_back, text)
+            fonts = {
+                line.start(): _font(text_page, line.start(), line.group())
+                for line in re.finditer(r"[^\r\n]+", text)
+                if line.group().strip()
+            }
+            raw_pages.append(RawPage(text, fonts))
+        return clean_pages(raw_pages, _bookmarks(pdf), keep_index=True)
     finally:
         pdf.close()
 
 
-def _read_docx(name: str, data: bytes) -> str:
+def _shift_back(line: re.Match[str]) -> str:
+    """Figures often use fonts whose codes are 29 too low: "7KLQN" is "Think"."""
+    return "".join(char if char == " " else chr(ord(char) + 29) for char in line.group())
+
+
+def _font(text_page, start: int, line: str) -> tuple[str, float, bool]:
+    """The font name and size in the middle of a line, and whether its two ends match."""
+    import pypdfium2.raw as raw
+
+    def name(index: int) -> str:
+        buffer = ctypes.create_string_buffer(128)
+        raw.FPDFText_GetFontInfo(text_page, index, buffer, 128, None)
+        return buffer.value.decode("utf-8", errors="replace")
+
+    def size(index: int) -> float:
+        # It can be stored in the font, in the page's transformation, or half in each.
+        matrix = raw.FS_MATRIX()
+        raw.FPDFText_GetMatrix(text_page, index, matrix)
+        return raw.FPDFText_GetFontSize(text_page, index) * max(abs(matrix.a), abs(matrix.b))
+
+    visible = [start + i for i, char in enumerate(line) if not char.isspace()]
+    end = len(visible) - 1
+    samples = {visible[end * i // 4] for i in range(5)}
+    largest = max(size(index) for index in samples)  # so that a subscript does not count
+    return name(visible[end // 2]), round(largest, 1), name(visible[0]) == name(visible[end])
+
+
+def _bookmarks(pdf) -> list[tuple[int, str]]:
+    """The PDF's own table of contents, as (page index, title)."""
+    import pypdfium2 as pdfium
+
+    found = []
+    try:
+        for bookmark in pdf.get_toc(max_depth=4):
+            target = bookmark.get_dest()
+            page = target.get_index() if target else None
+            if page is not None:
+                found.append((page, bookmark.get_title()))
+    except (pdfium.PdfiumError, ValueError):
+        pass  # headings can still be found from the text
+    return found
+
+
+def _read_docx(name: str, data: bytes) -> RawPage:
     """A .docx is a zip of XML, so the standard library is enough to read the text."""
-    w = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            if archive.getinfo("word/document.xml").file_size > MAX_XML_BYTES:
+                raise UnreadableFile(f"{name} is too large to read.")
             root = ElementTree.fromstring(archive.read("word/document.xml"))
-    except (zipfile.BadZipFile, KeyError, ElementTree.ParseError) as error:
+            headings = _heading_styles(archive)
+    except UnreadableFile:
+        raise
+    except (zipfile.BadZipFile, zlib.error, KeyError, ElementTree.ParseError) as error:
         raise UnreadableFile(f"{name} is damaged or is not a real .docx file.") from error
-    paragraphs = []
-    for paragraph in root.iter(f"{w}p"):
-        paragraphs.append("".join(node.text or "" for node in paragraph.iter(f"{w}t")))
-    return "\n\n".join(paragraphs)
+    except (RuntimeError, NotImplementedError) as error:
+        raise UnreadableFile(f"{name} is password protected.") from error
+    page = RawPage("")
+    for paragraph in root.iter(f"{W}p"):
+        text = " ".join("".join(_word_text(paragraph)).split())
+        style = paragraph.find(f"{W}pPr/{W}pStyle")
+        if text and style is not None and style.get(f"{W}val") in headings:
+            page.titles[len(page.text)] = text
+        page.text += text + "\n\n"
+    return page
 
 
-def clean_pages(raw_pages: list[str], keep_index: bool = False) -> list[Page]:
+def _heading_styles(archive: zipfile.ZipFile) -> set[str]:
+    """Style ids are translated ("berschrift1" in German), but the names behind them are not."""
+    if "word/styles.xml" not in archive.namelist():
+        return set()
+    root = ElementTree.fromstring(archive.read("word/styles.xml"))
+    return {
+        style.get(f"{W}styleId", "")
+        for style in root.iter(f"{W}style")
+        if (label := style.find(f"{W}name")) is not None
+        and label.get(f"{W}val", "").lower().startswith("heading")
+    }
+
+
+def _word_text(node: ElementTree.Element) -> Iterator[str]:
+    for child in node:
+        if child.tag == f"{W}t":
+            yield child.text or ""
+        elif child.tag in (f"{W}tab", f"{W}br", f"{W}cr"):
+            yield " "
+        elif child.tag == f"{W}noBreakHyphen":
+            yield "-"
+        elif child.tag != f"{W}p":  # text boxes hold paragraphs, which get their own turn
+            yield from _word_text(child)
+
+
+def _read_text(name: str, data: bytes, is_markdown: bool) -> RawPage:
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        text = data.decode("utf-16", errors="replace")
+    else:
+        try:
+            text = data.decode("utf-8-sig")
+        except UnicodeDecodeError:  # older Windows programs
+            text = data.decode("cp1252", errors="replace")
+    if "\0" in text:
+        raise UnreadableFile(f"{name} is not a text file.")
+    page = RawPage(text)
+    if is_markdown:
+        page.text = re.sub(r"(?m)^(\s*)[-*+](?=\s)", r"\1•", text)
+        titles = re.compile(r"(?m)^#{1,6}[ \t]+(.*?\S)[ \t]*#*[ \t]*$")
+        page.titles = {line.start(): line[1] for line in titles.finditer(page.text)}
+        page.text = titles.sub(
+            lambda line: (
+                GONE * (line.start(1) - line.start()) + line[1] + GONE * (line.end() - line.end(1))
+            ),
+            page.text,
+        )
+    return page
+
+
+def clean_pages(
+    raw_pages: list[RawPage],
+    bookmarks: list[tuple[int, str]] | None = None,
+    keep_index: bool = False,
+) -> list[Page]:
     """Drop running headers and page numbers, find headings, and join wrapped lines."""
-    words = {word for raw in raw_pages for word in WORD.findall(raw.lower())}
-    split = [_lines(_drop_number_runs(_mend_split_words(raw, words))) for raw in raw_pages]
+    words = {word for raw in raw_pages for word in WORD.findall(raw.text.lower())}
+    split = [_lines(raw, words) for raw in raw_pages]
     furniture = _repeated_lines(split)
-    pages, last_number = [], (0,)
+    split = [
+        [
+            line
+            for position, line in enumerate(lines)
+            if 2 <= position < len(lines) - 2
+            or not (_shape(line.text) in furniture or line.text.strip().isdigit())
+        ]
+        for lines in split
+    ]
+    body_size = body_style(split)[1]
+    split = [_let_sentences_finish(lines, body_size) for lines in split]
+    headings = find_headings(split, bookmarks or [])
+    pages = []
     current = ""
-    for number, lines in enumerate(split, start=1):
+    for p, lines in enumerate(split):
         chars: list[str] = []
         index: list[int] = []
-        sections: list[tuple[int, str]] = [(0, current)] if current else []
-        for position, (start, line) in enumerate(lines):
-            at_edge = position < 2 or position >= len(lines) - 2
-            if at_edge and (_shape(line) in furniture or line.strip().isdigit()):
-                continue
-            heading, last_number = _heading(line, last_number, current)
-            if heading:
-                current = heading
-                sections.append((len(chars), heading))
-            _append_line(chars, index, line, start, is_heading=bool(heading))
+        sections = [Section(current, 0, 0)] if current else []
+        heading_ends = -1
+        last_size = 0.0
+        for n, line in enumerate(lines):
+            if heading := headings.get((p, n)):
+                current = heading.title
+                heading_ends = n + heading.lines - 1
+                if heading.lines:
+                    _new_paragraph(chars, index, line.start)
+                sections.append(Section(current, len(chars), len(chars)))
+            elif len(line.text) >= MIN_FULL_LINE:  # shorter ones can be part of an equation
+                if last_size and abs(line.size - last_size) > 0.06 * last_size:
+                    _new_paragraph(chars, index, line.start)  # a caption, a footnote or a table
+                last_size = line.size
+            _append_line(chars, index, line)
+            if n == heading_ends:
+                _new_paragraph(chars, index, line.start)
+                sections[-1] = sections[-1]._replace(body=len(chars))
         while chars and chars[-1].isspace():
             chars.pop()
             index.pop()
-        pages.append(Page(number, "".join(chars), sections, index if keep_index else []))
+        pages.append(Page(p + 1, "".join(chars), sections, index if keep_index else []))
     return pages
 
 
@@ -164,65 +323,84 @@ def _drop_number_runs(raw: str) -> str:
     return NUMBER_RUN.sub(lambda match: re.sub(r"[^\r\n]", GONE, match.group()), raw)
 
 
-def _lines(raw: str) -> list[tuple[int, str]]:
-    return [(m.start(), m.group()) for m in re.finditer(r"[^\r\n]+|(?<=\n)\r?\n", raw)]
+def _lines(raw: RawPage, words: set[str]) -> list[Line]:
+    # The stamp on the side of arXiv papers can be in the middle of a line, even of a word.
+    text = ARXIV_STAMP.sub(lambda stamp: GONE * len(stamp.group()), raw.text)
+    text = _drop_number_runs(_mend_split_words(text, words))
+    return [
+        Line(
+            match.start(),
+            match.group(),
+            *raw.fonts.get(match.start(), ("", 0, True)),
+            title=raw.titles.get(match.start(), ""),
+        )
+        for match in re.finditer(r"[^\r\n]+|(?<=\n)\r?\n", text)
+        if not ARXIV_STAMP.fullmatch(raw.text[match.start() : match.end()].strip())
+    ]
 
 
 def _shape(line: str) -> str:
     return re.sub(r"\d+", "#", line.strip().lower())
 
 
-def _repeated_lines(pages: list[list[tuple[int, str]]]) -> set[str]:
+def _repeated_lines(pages: list[list[Line]]) -> set[str]:
     """Lines at the top or bottom of at least three pages are headers or footers."""
     seen: Counter[str] = Counter()
     for lines in pages:
-        seen.update({_shape(line) for _, line in lines[:2] + lines[-2:] if line.strip()})
+        seen.update({_shape(line.text) for line in lines[:2] + lines[-2:] if line.text.strip()})
     return {shape for shape, count in seen.items() if count >= 3}
 
 
-def _heading(line: str, last: tuple[int, ...], current: str) -> tuple[str, tuple[int, ...]]:
-    """Return the heading on this line, if there is one.
+def _let_sentences_finish(lines: list[Line], body_size: float) -> list[Line]:
+    """Move small print that cuts a sentence in half to the end of that stretch of text.
 
-    A table row such as "3 Layers" also looks like a numbered heading, so a number only
-    counts if it can follow the previous one: 2 -> 2.1 or 3, but not 2 -> 7.
+    A PDF lists its text from top to bottom, column by column. So a sentence that continues
+    in the next column has the footnotes, or a figure's caption, in the middle of it.
     """
-    text = line.strip()
-    if NAMED.match(text):
-        return text.title() if text.isupper() else text, last
-    if match := NUMBERED.match(text):
-        number = tuple(int(part) for part in match[1].split("."))
-        if len(match[2].split()) <= 10 and _follows(number, last):
-            return match[2].strip(), number
-    if is_reference_section(current) and (match := APPENDIX.match(text)):
-        return f"Appendix {match[1]}: {match[2].strip()}", last
-    return "", last
+    out: list[Line] = []
+    waiting: list[Line] = []  # small print that has to go somewhere further down
+    n = 0
+    while n < len(lines):
+        end = n
+        while end < len(lines) and _is_other_size(lines[end], body_size):
+            end += 1
+        block, following = lines[n:end], lines[end : end + 1]
+        if block:
+            is_full_text = any(len(line.text) >= MIN_FULL_LINE for line in block)
+            cuts_sentence = following and out and _continues(out[-1].text, following[0].text)
+            if is_full_text and cuts_sentence:
+                waiting += block
+            else:
+                out += [*waiting, *block]
+                waiting = []
+            n = end
+        else:
+            out.append(lines[n])
+            n += 1
+    return out + waiting
 
 
-def _follows(number: tuple[int, ...], last: tuple[int, ...]) -> bool:
-    if number == (*last, 1):
-        return True
-    depth = len(number)
-    return depth <= len(last) and number == (*last[: depth - 1], last[depth - 1] + 1)
+def _is_other_size(line: Line, body_size: float) -> bool:
+    return bool(body_size and line.size) and abs(line.size - body_size) > 0.06 * body_size
 
 
-def is_reference_section(title: str) -> bool:
-    return title.lower() in ("references", "bibliography")
+def _continues(text: str, following: str) -> bool:
+    return text.rstrip()[-1:] not in {*".!?:", ""} and following.lstrip()[:1].islower()
 
 
-def _append_line(
-    chars: list[str], index: list[int], line: str, start: int, is_heading: bool
-) -> None:
-    """Add one line to the page, deciding what replaces the line break before it."""
-    body = line.strip()
-    if not body.strip(GONE):  # a blank line is a paragraph break
-        if chars and chars[-1] != "\n":
-            chars.append("\n")
-            index.append(start)
-        return
-    if is_heading and chars and chars[-1] != "\n":
+def _new_paragraph(chars: list[str], index: list[int], at: int) -> None:
+    if chars and chars[-1] != "\n":
         chars.append("\n")
-        index.append(start)
-    offset = start + (len(line) - len(line.lstrip()))
+        index.append(at)
+
+
+def _append_line(chars: list[str], index: list[int], line: Line) -> None:
+    """Add one line to the page, deciding what replaces the line break before it."""
+    body = line.text.strip()
+    if not body.strip(GONE):  # a blank line is a paragraph break
+        _new_paragraph(chars, index, line.start)
+        return
+    offset = line.start + (len(line.text) - len(line.text.lstrip()))
     if chars and not chars[-1].isspace():
         chars.append(" ")
         index.append(offset)
@@ -231,10 +409,7 @@ def _append_line(
             if not chars or chars[-1].isspace():
                 continue
             char = " "
-        elif not char.isprintable():  # includes GONE
-            continue
-        chars.append(char)
-        index.append(offset + i)
-    if is_heading:
-        chars.append("\n")
-        index.append(offset + len(body) - 1)
+        for letter in LETTER_PAIRS.get(ord(char), char):
+            if letter.isprintable():  # GONE is not
+                chars.append(letter)
+                index.append(offset + i)
