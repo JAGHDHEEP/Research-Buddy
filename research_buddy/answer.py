@@ -191,7 +191,7 @@ def _locate(
     for passage in passages:
         if span := find_words(quote, passage.page_text[passage.start : passage.end]):
             start, end = (passage.start + offset for offset in span)
-            return quote_from(passage, start, end), passage.text
+            return quote_from(passage, start, end), passage.full_text
     for paper in papers.values():
         for page in paper.pages:
             if span := find_words(quote, page.text):
@@ -302,7 +302,7 @@ def to_markdown(question: str, claims: list[Claim], quotes: list[Quote]) -> str:
             if claim.problem:
                 lines += [f"**Not verified. {claim.problem}**", ""]
             if claim.quote:
-                lines += [f"> {claim.quote.text}", ">", f"> {_source(claim.quote)}", ""]
+                lines += [f"> {claim.quote.full_text}", ">", f"> {_source(claim.quote)}", ""]
     lines += ["## Sentences from the paper", ""]
     for quote in quotes:
         lines += [f"> {quote.full_text}", ">", f"> {_source(quote)}", ""]

@@ -16,7 +16,7 @@ from research_buddy.answer import (
     to_markdown,
 )
 from research_buddy.document import Page, Paper
-from research_buddy.search import best_quotes
+from research_buddy.search import Index, best_quotes
 
 
 @pytest.fixture(scope="module")
@@ -216,3 +216,12 @@ def test_a_quote_may_run_over_a_page_break():
     assert (claim.quote.page, claim.quote.text) == (1, "whales sang all")
     assert claim.quote.full_text == "whales sang all night long near"
     assert check_claim("Songs.", 1, "whales sang all day long near", [], papers).quote is None
+    assert "> whales sang all night long near" in to_markdown("Songs?", [claim], [])
+
+
+def test_a_number_on_the_next_page_is_near_the_quote(embedder):
+    pages = [Page(1, "In this sea the whales sang for about"), Page(2, "twenty or 21 minutes.")]
+    index = Index([Paper("p", pages)], embedder)
+    hits = index.search("How long did the whales sing?")
+    claim = check_claim("They sang for 21 minutes.", 1, "the whales sang for", hits, index.papers)
+    assert claim.problem == ""

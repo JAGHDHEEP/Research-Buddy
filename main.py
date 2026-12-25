@@ -252,7 +252,8 @@ def show_quotes(question: str, index: Index, quotes: list[Quote], shown: Place) 
     st.header("Best matches in the paper" if len(index.papers) == 1 else "Best matches")
     if missing := index.missing_words(question):
         st.warning(
-            f"Not found in the text: {', '.join(missing)}. The paper may not answer this question."
+            f"Not found in the text: {as_text(', '.join(missing))}. "
+            "The paper may not answer this question."
         )
     if not quotes:
         st.info("No full sentences to show. Try other words.")

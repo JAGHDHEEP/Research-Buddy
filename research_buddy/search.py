@@ -195,6 +195,8 @@ class Index:
         self.is_work = np.array([bool(ABOUT_THE_WORK.search(p.section)) for p in self.passages])
         self.is_opening = _before_introduction(self.passages)
         self.is_table = np.array([_share_of_small_words(t) < TABLE_SMALL_WORDS for t in texts])
+        if self.is_table.sum() * 2 > len(texts):
+            self.is_table[:] = False  # not tables: the paper is in another language
 
     def missing_words(self, question: str) -> list[str]:
         """The question's key words that are nowhere in the papers, if that is most of them.

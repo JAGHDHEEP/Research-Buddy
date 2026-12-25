@@ -121,3 +121,10 @@ def test_a_sentence_that_the_page_cuts_off(embedder):
     pages = [Page(1, "The first half of a sentence about"), Page(2, "Figure 1. A boat.")]
     quote = best_quotes(Index([Paper("p", pages)], embedder).search("first half of a sentence"))[0]
     assert quote.full_text == "The first half of a sentence about …"
+
+
+def test_a_paper_in_another_language_is_not_one_big_table(embedder):
+    french = "Les baleines chantent pendant douze minutes dans la mer froide du nord."
+    english = "The whales sing for twelve minutes in the cold sea of the north."
+    whales = paper(("Abstract", english), ("Chant", french), ("Chant", french[::-1]))
+    assert not Index([whales], embedder).is_table.any()
