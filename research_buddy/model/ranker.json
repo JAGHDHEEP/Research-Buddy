@@ -1,0 +1,84 @@
+{
+ "passage": {
+  "features": [
+   "keywords, share of best",
+   "keywords",
+   "meaning",
+   "meaning of best sentence",
+   "keywords in neighbours",
+   "meaning of heading",
+   "length",
+   "numbers",
+   "numbers, if asked for one",
+   "in related work",
+   "in data or experiments"
+  ],
+  "mean": [
+   0.13191,
+   -0.03399,
+   -0.02876,
+   -0.02889,
+   -0.02721,
+   0.15817,
+   5.66628,
+   0.34103,
+   0.0466,
+   0.06359,
+   0.14751
+  ],
+  "scale": [
+   0.21989,
+   0.93398,
+   0.98191,
+   0.97811,
+   0.96112,
+   0.1448,
+   0.33243,
+   0.34997,
+   0.17395,
+   0.24403,
+   0.35462
+  ],
+  "weights": [
+   0.27306,
+   0.18881,
+   0.32806,
+   0.17219,
+   0.21087,
+   0.17808,
+   0.25856,
+   0.20491,
+   0.07951,
+   -0.27241,
+   0.20069
+  ],
+  "bias": -4.84101
+ },
+ "sentence": {
+  "features": [
+   "passage score",
+   "meaning",
+   "numbers",
+   "numbers, if asked for one"
+  ],
+  "mean": [
+   -2.9436,
+   0.0,
+   0.17738,
+   0.03267
+  ],
+  "scale": [
+   0.92466,
+   1.0,
+   0.25245,
+   0.13141
+  ],
+  "weights": [
+   0.48833,
+   0.24017,
+   0.14536,
+   0.03465
+  ],
+  "bias": -2.94182
+ }
+}

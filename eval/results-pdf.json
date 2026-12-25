@@ -1,0 +1,35 @@
+{
+ "split": "test",
+ "questions": 326,
+ "papers": 100,
+ "scores": {
+  "In the text read from the PDF": {
+   "mean": 0.864,
+   "ci": [
+    0.814,
+    0.908
+   ]
+  },
+  "In the part that is searched": {
+   "mean": 0.863,
+   "ci": [
+    0.813,
+    0.907
+   ]
+  },
+  "Prototype's method: 800-character chunks, embeddings only": {
+   "mean": 0.494,
+   "ci": [
+    0.446,
+    0.542
+   ]
+  },
+  "Research Buddy": {
+   "mean": 0.615,
+   "ci": [
+    0.555,
+    0.672
+   ]
+  }
+ }
+}
