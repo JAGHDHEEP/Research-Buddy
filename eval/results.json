@@ -5,8 +5,8 @@
  "gain": {
   "mean": 0.104,
   "ci": [
-   0.079,
-   0.13
+   0.078,
+   0.129
   ]
  },
  "scores": {
@@ -39,17 +39,17 @@
    ]
   },
   "Research Buddy: trained ranker": {
-   "mean": 0.781,
+   "mean": 0.78,
    "ci": [
     0.758,
     0.803
    ]
   },
   "Research Buddy, 12,000 characters (what an AI model gets)": {
-   "mean": 0.945,
+   "mean": 0.944,
    "ci": [
-    0.933,
-    0.957
+    0.932,
+    0.956
    ]
   },
   "Prototype's method with a transformer (bge-small)": {

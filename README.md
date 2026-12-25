@@ -20,6 +20,18 @@ This is the second version of my
 [first Research Buddy](https://github.com/JAGHDHEEP/Research-Buddy/tree/ecf2ee87fce6de20c565100ff68fa3867531fc35).
 [What changed](#what-changed-since-the-first-version) is below.
 
+## Use it
+
+1. Open the app and add a paper in the sidebar: PDF, Word or text. Or try the sample first.
+2. Type a question, or click one of the examples.
+3. Read the three best sentences. The page beside them shows the first one highlighted. "Show page"
+   opens the others.
+
+With several papers, "Compare" shows the best sentence from each.
+
+Ask in the words a paper would use. For the sample, "Which corpus was used for pre-training?" finds
+the answer, and "What text did it learn from?" does not.
+
 ## Does it work?
 
 I tested it on [QASPER](https://allenai.org/data/qasper), a public set of questions that
@@ -34,20 +46,20 @@ return 4,000 characters, the amount the first version sent to the language model
 | First version's method, transformer embeddings (bge-small) | 67.6% |
 | Keyword search only (BM25) | 70.0% |
 | Keywords + embeddings, equal weight | 73.4% |
-| **Research Buddy: keywords + embeddings + trained ranker** | **78.1%** |
+| **Research Buddy: keywords + embeddings + trained ranker** | **78.0%** |
 
-That is 10.4 points more than the first version's method (95% interval: 7.9 to 13.0). The app also
+That is 10.4 points more than the first version's method (95% interval: 7.8 to 12.9). The app also
 picks three sentences to show. At least one of them is marked evidence for 44.9% of the questions,
 against 36.2% when picking the three most similar sentences. For AI answers the model gets 12,000
-characters, and those hold 94.5% of the evidence.
+characters, and those hold 94.4% of the evidence.
 
 **On real PDFs the numbers are lower.** QASPER comes as clean text, but people upload PDFs. So I also
 ran the whole path, from the arXiv PDF to the result, on 100 of the test papers (326 questions):
 
 | Real PDFs | Evidence found |
 | --- | --- |
-| First version's method, small embedding model | 49.5% |
-| **Research Buddy** | **60.8%** |
+| First version's method, small embedding model | 49.4% |
+| **Research Buddy** | **61.5%** |
 | Upper limit: evidence that is in the PDF's text at all | 86.4% |
 
 The upper limit is not 100% because the PDF on arXiv is often another version of the paper than the
@@ -55,8 +67,9 @@ one the evidence was marked in, and because tables or footnotes still interrupt 
 
 The first version used OpenAI's `ada-002` embeddings, which need a paid key, so `bge-small` stands
 in for them. It scores a little higher than `ada-002` on the public
-[MTEB retrieval benchmark](https://huggingface.co/BAAI/bge-small-en-v1.5#evaluation). I ran the test
-part before and after the code review described below, and did not tune anything on it.
+[MTEB retrieval benchmark](https://huggingface.co/BAAI/bge-small-en-v1.5#evaluation). The test part
+was run three times, once after each round of work, and nothing was tuned on it.
+[How the testing works](docs/testing.md).
 
 ## How it works
 
@@ -74,7 +87,8 @@ view.py            highlight the best sentences on the page
 answer.py          optional: ask a language model, then look for its quotes in the paper
 ```
 
-Some choices worth explaining:
+[How it works, in detail](docs/how-it-works.md) explains each step, the choices behind it and the
+ideas that did not help. Two of them:
 
 - **Small embeddings.** `embed.py` averages one stored vector per word piece. It is less accurate
   than a transformer, but it is a 7 MB file and needs only numpy, so it runs in a browser. Combined
@@ -83,13 +97,6 @@ Some choices worth explaining:
   they never asked about it, and the ranker learned to avoid abstracts. That raised the score by
   about 2 points in cross-validation but is wrong for real readers, so abstracts are left out of
   training. "What is this paper about?" has its own simple rule instead.
-- **No overlap between passages.** Overlap is common advice, but it lowered the score here, because
-  repeated text uses up room.
-- **A bigger ranker was not worth it.** Ten more signals and gradient boosting gave no gain that
-  held up on both sets of papers I tried them on, so the ranker stayed simple.
-- **No confident "not in this paper".** I tried to detect unanswerable questions from the search
-  scores. It was barely better than guessing (AUC 0.57), so the app only points out when most of
-  the question's key words are missing from the text.
 
 ## What changed since the first version
 
@@ -101,46 +108,49 @@ The first version was a Streamlit form around LangChain and OpenAI.
 | API calls for a 12-page paper | 74 to load it, then 150 more per question, because every click embedded the whole paper again | 0 for search, 1 per question with AI answers on |
 | Sources | Always lists all five retrieved chunks | The exact sentences, highlighted on the page |
 | Checking the AI | None | Every quote and number is looked up in the paper |
-| Dependencies | 98 pinned packages that no longer install on current Python | 4 packages, tested on Python 3.10 and 3.14 |
-| Tests | None | 122 tests, run on every change, two of them in a real browser |
+| Dependencies | 98 pinned packages that no longer install on current Python | 4 packages, tested on Python 3.11 and 3.14 |
+| Tests | None | 143 tests, 190 rounds of random input, and the hosted page in three browsers, on every change |
 | Papers at once | One | Several |
 
 I removed the "email me the answer" box. Anyone could use it to send email to any address from the
 app's account. There is a download button instead.
 
-### Bugs found by rereading every line
+### Two audits
 
-When the new version worked, I went through all of it again and tried it on about 200 real PDFs.
-Each of these now has a test:
+When the new version worked, all of it was checked again, twice. The first audit read every line and
+tried about 200 real PDFs. The second attacked the app with damaged files, random text and papers
+from 12 other fields. Some of what they found:
 
 - **Appendices were missing from the search.** Everything after "References" was treated as part of
   the reference list. For one paper that was 63% of its text.
-- **Letters vanished.** Some PDFs store "ff" or "fi" as one odd code, so "different" was read as
-  "di erent".
-- **Footnotes cut sentences in half** when a sentence continued in the next column.
+- **Letters vanished.** "different" was read as "di erent", and in one paper of ten the formula
+  letters were gone.
 - **The quote check was too kind to numbers.** It ignored the decimal point, so 15 passed for 1.5.
-- **A failed AI request was sent again on every click.**
-- **The hosted page could say "Starting Python" forever** when a download failed.
-- **My error margins were too narrow.** Questions about the same paper succeed or fail together, so
+- **Damaged pages stopped the app,** and a failed AI request was sent again on every click.
+- **The error margins were too narrow.** Questions about the same paper succeed or fail together, so
   the bootstrap now draws whole papers, not single questions.
 
-These fixes matter for the papers they affect. They moved the average on unseen PDFs only a little,
-from 60.1% to 60.8%.
+The full list is in [docs/audit.md](docs/audit.md). The fixes matter for the papers they affect. They
+moved the average only a little: from 60.1% to 61.5% on unseen PDFs, and from 77.5% to 78.0% on
+clean text.
 
 ## Limits
 
 - It reads text, not images. Scanned papers need OCR first, and numbers in charts and large tables
   are skipped.
+- It always shows the closest sentences, even when the paper does not answer the question. It warns
+  you only when most of the question's key words are missing from the text.
 - The quote check proves that the words are in the paper. It cannot prove that the model understood
   them, so read the highlighted sentence.
-- The ranker was trained on papers about language technology. Other fields should work, but I have
-  not measured them.
-- I tested the AI answer mode with simulated replies, and have not scored a real model's answers.
+- The scores are for papers about language technology. Papers from other fields load and give
+  sensible answers to general questions, but that was judged by reading, not measured.
+- AI answers were tried with one small real model on a few questions. How good the answers of the
+  large models are has not been measured.
 
 ## Run it yourself
 
 ```bash
-pip install -r requirements.txt
+pip install -r requirements.txt     # needs Python 3.11 or newer
 streamlit run main.py
 ```
 
